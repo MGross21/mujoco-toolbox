@@ -47,7 +47,7 @@ _MUJOCO_DEFAULT_MAX_GEOM: int = inspect.signature(mujoco.Renderer).parameters["m
 
 _SHARED_NAMESPACE_WARNING = "Attaching a spec with an empty prefix"
 
-_ROOT_TAG = re.compile(r"\s*(?:<\?.*?\?>\s*)?(?:<!--.*?-->\s*)*<(\w+)", re.DOTALL)
+_ROOT_TAG = re.compile(r"\s*(?:<\?.*?\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<(\w+)", re.DOTALL)
 
 
 @contextmanager
