@@ -42,7 +42,7 @@ A Modern Simulation Wrapper for Google DeepMind’s MuJoCo
 pip install mujoco-toolbox
 ```
 
-Everything is included: simulation, rendering, video export (ffmpeg is bundled), the viewer, and MuJoCo Studio.
+ffmpeg is bundled; no extra installs.
 
 ### GitHub Package
 

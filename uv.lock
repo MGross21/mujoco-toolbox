@@ -1676,7 +1676,6 @@ dev = [
     { name = "sphinx", version = "9.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "sphinx-copybutton" },
     { name = "types-tqdm" },
-    { name = "typing-extensions" },
 ]
 docs = [
     { name = "furo" },
@@ -1695,7 +1694,6 @@ lint = [
     { name = "pybind11-stubgen" },
     { name = "ruff" },
     { name = "types-tqdm" },
-    { name = "typing-extensions" },
 ]
 test = [
     { name = "ipython" },
@@ -1727,7 +1725,6 @@ dev = [
     { name = "sphinx", specifier = ">=8.1.0" },
     { name = "sphinx-copybutton", specifier = ">=0.5.2" },
     { name = "types-tqdm" },
-    { name = "typing-extensions", specifier = ">=4.16" },
 ]
 docs = [
     { name = "furo", specifier = ">=2025.12.19" },
@@ -1745,7 +1742,6 @@ lint = [
     { name = "pybind11-stubgen", specifier = ">=3.0" },
     { name = "ruff", specifier = ">=0.17" },
     { name = "types-tqdm" },
-    { name = "typing-extensions", specifier = ">=4.16" },
 ]
 test = [
     { name = "ipython", specifier = ">=8.0" },

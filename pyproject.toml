@@ -58,7 +58,6 @@ test = [
 lint = [
     "mypy>=2.4",
     "ruff>=0.17",
-    "typing-extensions>=4.16",
     "pybind11-stubgen>=3.0",
     "types-tqdm",
 ]

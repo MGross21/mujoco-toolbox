@@ -10,13 +10,12 @@ import glfw
 import mujoco.viewer
 import numpy as np
 import pytest
+from helpers import BOX_AND_LEG as MODEL
 
 import mujoco_toolbox as mjtb
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-from helpers import BOX_AND_LEG as MODEL
 
 
 class FakeViewer:

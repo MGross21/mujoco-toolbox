@@ -43,8 +43,7 @@ DEFAULT_CAPTURE: frozenset[str] = frozenset(
 Source: TypeAlias = "str | os.PathLike[str] | mujoco.MjSpec"
 """A model file path, an MJCF/URDF string (a document or bare elements such as ``<asset>``), or an ``MjSpec``."""
 
-MUJOCO_DEFAULT_MAX_GEOM: int = inspect.signature(mujoco.Renderer).parameters["max_geom"].default
-"""``mujoco.Renderer``'s default scene budget; :meth:`Simulation.run` reserves it on top of the model's geoms."""
+_MUJOCO_DEFAULT_MAX_GEOM: int = inspect.signature(mujoco.Renderer).parameters["max_geom"].default
 
 _SHARED_NAMESPACE_WARNING = "Attaching a spec with an empty prefix"
 
@@ -53,7 +52,7 @@ _ROOT_TAG = re.compile(r"\s*(?:<\?.*?\?>\s*)?(?:<!--.*?-->\s*)*<(\w+)", re.DOTAL
 
 @contextmanager
 def _shared_namespace() -> Generator[None, None, None]:
-    """Silence MuJoCo's empty-prefix warning; sources share one namespace on purpose, and to_xml() round-trips."""
+    """Silence MuJoCo's empty-prefix warning; re-emit any other as a SimulationWarning."""
     issued: list[str] = []
     previous = mujoco.get_mju_user_warning()
     mujoco.set_mju_user_warning(issued.append)
@@ -298,7 +297,7 @@ class Simulation:
                 vis = m.vis.global_
                 w, h = resolution or (vis.offwidth, vis.offheight)
                 vis.offwidth, vis.offheight = max(w, vis.offwidth), max(h, vis.offheight)
-                renderer = stack.enter_context(mujoco.Renderer(m, h, w, max_geom=m.ngeom + MUJOCO_DEFAULT_MAX_GEOM))
+                renderer = stack.enter_context(mujoco.Renderer(m, h, w, max_geom=m.ngeom + _MUJOCO_DEFAULT_MAX_GEOM))
                 frames = np.empty((steps // render_every + 1, h, w, 3), dtype=np.uint8)
             progress = stack.enter_context(
                 tqdm(total=steps, desc="Simulation", unit=" steps", leave=False, disable=None)
@@ -409,7 +408,6 @@ class Simulation:
         """
         import mujoco.batch  # noqa: PLC0415
 
-        batch = mujoco.batch
         if self.controller is not None:
             msg = "sweep() cannot call Python controllers; give a constant 'ctrl' in values instead."
             raise SimulationError(msg)
@@ -421,8 +419,8 @@ class Simulation:
         steps, capture_every, keys = self._schedule(duration, capture_rate, capture)
 
         try:
-            b = batch.Batch(self._model, copies, nthread, persistent=True)
-            state = {k: a for k, a in arrays.items() if k not in batch.MODEL_FIELDS}
+            b = mujoco.batch.Batch(self._model, copies, nthread, persistent=True)
+            state = {k: a for k, a in arrays.items() if k not in mujoco.batch.MODEL_FIELDS}
             for k in arrays.keys() - state.keys():
                 b.expand(k)[...] = arrays[k]
             if len(state) < len(arrays):
@@ -433,7 +431,7 @@ class Simulation:
                 b.bind(k)[...] = a
             b.forward(stage=mujoco.mjtStage.mjSTAGE_VEL.value)
 
-            bound = {k: b.bind(k) for k in ["time", *keys] if k in batch.DATA_FIELDS}
+            bound = {k: b.bind(k) for k in ["time", *keys] if k in mujoco.batch.DATA_FIELDS}
             captures = -(-steps // capture_every)
             out = {k: np.empty((copies, captures, *v.shape[1:]), v.dtype) for k, v in bound.items()}
             for i in range(captures):
@@ -441,7 +439,7 @@ class Simulation:
                     b.step(nstep=capture_every, stage=mujoco.mjtStage.mjSTAGE_VEL.value)
                 for k, v in bound.items():
                     out[k][:, i] = v
-        except batch.SimulationError as e:
+        except mujoco.batch.SimulationError as e:
             msg = f"Sweep copies {list(e.ids)} failed."
             raise SimulationError(msg) from e
 

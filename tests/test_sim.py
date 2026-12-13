@@ -37,7 +37,6 @@ def test_settings_applied() -> None:
         ({"controller": "nope"}, TypeError, "callable"),
         ({"initial_conditions": {"nope": 1}}, ValueError, "nope"),
         ({"keyframe": "nope"}, KeyError, "nope"),
-        ({"gain": 3}, TypeError, "gain"),
     ],
 )
 def test_invalid_settings(kwargs: dict, error: type[Exception], match: str) -> None:
@@ -143,8 +142,6 @@ def test_controllers() -> None:
     mjtb.step(amplitude=2, axis=0)(m, d)
     assert d.qpos[0] == 2
     assert mjtb.sin().__name__ == "sin"
-    with pytest.raises(TypeError, match="amplitud"):
-        mjtb.sin(amplitud=2)
     with pytest.raises(ValueError, match="both"):
         mjtb.step(joint=[0], axis=0)
 

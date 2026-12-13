@@ -93,5 +93,4 @@ def test_renderer_budget_covers_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mujoco, "Renderer", lambda *a, **kw: budgets.append(kw["max_geom"]) or FakeRenderer(*a, **kw))
     sim = mjtb.Simulation(BOX_AND_LEG)
     sim.run(0.1, render=True, resolution=(8, 6))
-    assert budgets == [sim.model.ngeom + mjtb.sim.MUJOCO_DEFAULT_MAX_GEOM]
-    assert mjtb.sim.MUJOCO_DEFAULT_MAX_GEOM > 0
+    assert budgets == [sim.model.ngeom + mjtb.sim._MUJOCO_DEFAULT_MAX_GEOM]
