@@ -9,7 +9,7 @@ import warnings
 import webbrowser
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
@@ -134,9 +134,12 @@ class Recording:
         import imageio.v3 as iio  # noqa: PLC0415
 
         fps = self.fps if len(frames) > 1 else 1
-        timing = {"duration": 1000 / fps} if Path(path).suffix.lower() == ".gif" else {"fps": fps}
+        suffix = Path(path).suffix.lower()
+        options: dict[str, Any] = {"duration": 1000 / fps} if suffix == ".gif" else {"fps": fps}
+        if suffix == ".webm":
+            options["codec"] = "libvpx-vp9"
         try:
-            iio.imwrite(Path(path), frames, **timing)
+            iio.imwrite(Path(path), frames, **options)
         except Exception as e:
             msg = f"Could not write {path}."
             raise SimulationError(msg) from e

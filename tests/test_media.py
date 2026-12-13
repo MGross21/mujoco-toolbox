@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import imageio.v3 as iio
 import pytest
 from helpers import MODELS
 
@@ -12,7 +13,7 @@ pytestmark = pytest.mark.render
 @pytest.mark.parametrize("suffix", ["mp4", "gif", "avi", "webm", "mov"])
 def test_save_every_format(suffix: str, tmp_path: Path) -> None:
     rec = mjtb.Simulation(MODELS / "humanoid.xml").run(1, render=True, fps=5)
-    assert Path(rec.save(tmp_path / f"render.{suffix}")).exists()
+    assert len(iio.imread(rec.save(tmp_path / f"render.{suffix}"))) == len(rec.frames)
 
 
 def test_resolution_defaults_to_model() -> None:
