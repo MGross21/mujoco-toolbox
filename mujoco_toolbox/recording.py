@@ -181,5 +181,6 @@ class Recording:
         path = Path(path)
         if path.suffix != ".npz":
             path = path.with_name(f"{path.name}.npz")
-        np.savez(path, **(arrays | {"time": self.time}))
+        arrays["time"] = self.time
+        np.savez(path, **arrays)
         return str(path.resolve())
