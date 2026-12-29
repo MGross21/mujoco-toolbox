@@ -3,10 +3,10 @@ name: build
 on:
   push:
     branches: [main]
-    paths: ['**.py', 'pyproject.toml', 'uv.lock', '.github/workflows/**']
+    paths: ['**.py', 'pyproject.toml', 'uv.lock', '.github/workflows/**', 'tests/**']
   pull_request:
     branches: [main]
-    paths: ['**.py', 'pyproject.toml', 'uv.lock', '.github/workflows/**']
+    paths: ['**.py', 'pyproject.toml', 'uv.lock', '.github/workflows/**', 'tests/**']
   workflow_dispatch:
 
 permissions:
@@ -91,22 +91,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libosmesa6-dev \
+            libgl1 \
             xvfb \
             libglew-dev \
             patchelf \
-            ffmpeg
-
-      - name: Set MuJoCo environment variables
-        run: |
-          echo "MUJOCO_GL=osmesa" >> $GITHUB_ENV
-          echo "PYOPENGL_PLATFORM=osmesa" >> $GITHUB_ENV
+            ffmpeg \
+            libxcursor1 \
+            libxi6 \
+            libxinerama1 \
+            libxkbcommon0 \
+            libxrandr2
 
       - name: Install project and test dependencies
         run: uv sync --group test
 
       - name: Run Tests
-        run: uv run pytest tests/ --cov=mujoco_toolbox --cov-report=xml --maxfail=3 -v
+        run: xvfb-run -a uv run pytest tests/ -m "" --cov=mujoco_toolbox --cov-report=xml --maxfail=3 -v
 
       # Uncomment below if using codecov
       # - name: Upload Coverage Report
