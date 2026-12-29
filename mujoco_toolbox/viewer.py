@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import TYPE_CHECKING, Self
 
 import mujoco
@@ -125,3 +125,4 @@ class Viewer:
             self.wait()
         else:
             self.close()
+            wait([self._future])

@@ -117,6 +117,8 @@ except mjtb.SimulationError as e:
     rec = e.recording
 ```
 
+Press Ctrl-C to stop a run early; `run()` then returns what it captured, with a warning.
+
 ## Rendering
 
 ```python

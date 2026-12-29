@@ -55,7 +55,7 @@ class Recording:
     """
 
     model: mujoco.MjModel
-    """The model that was simulated."""
+    """A copy of the model as it was simulated."""
     time: np.ndarray
     """Simulated time of each capture, shape ``(captures,)``."""
     data: dict[str, np.ndarray | list[np.ndarray]]
@@ -175,11 +175,11 @@ class Recording:
             Absolute path of the written file.
 
         """
-        arrays = {k: v for k, v in self.data.items() if isinstance(v, np.ndarray)}
+        arrays: dict[str, Any] = {k: v for k, v in self.data.items() if isinstance(v, np.ndarray)}
         if skipped := sorted(self.data.keys() - arrays.keys()):
             warnings.warn(f"Skipped variable-size fields: {', '.join(skipped)}.", SimulationWarning, stacklevel=2)
         path = Path(path)
         if path.suffix != ".npz":
             path = path.with_name(f"{path.name}.npz")
-        np.savez(path, allow_pickle=False, **(arrays | {"time": self.time}))
+        np.savez(path, **(arrays | {"time": self.time}))
         return str(path.resolve())

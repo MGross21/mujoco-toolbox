@@ -114,6 +114,46 @@ def test_unstable_first_step_raises() -> None:
         mjtb.Simulation(UNSTABLE, initial_conditions={"qpos": [1e9]}).run(0.002)
 
 
+def test_corrupted_state_adds_no_sample_from_the_reset() -> None:
+    def corrupt(_model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        if data.time > 0.05:
+            data.qpos[0] = np.nan
+
+    with pytest.raises(mjtb.SimulationError, match="unstable") as error:
+        mjtb.Simulation(ARM, controller=corrupt).run(1, capture_rate=500)
+    assert error.value.recording is not None
+    assert (np.diff(error.value.recording.time) > 0).all()
+
+
+def test_interrupted_run_returns_what_it_captured() -> None:
+    def interrupt(_model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        if data.time > 0.095:
+            raise KeyboardInterrupt
+
+    with pytest.warns(mjtb.SimulationWarning, match=r"interrupted after 0\.096s"):
+        rec = mjtb.Simulation(ARM, controller=interrupt).run(1)
+    np.testing.assert_allclose(rec.time, np.arange(10) / 100, atol=1e-9)
+    assert len(rec.data["qpos"]) == 10
+
+
+def test_renderer_failure_raises_simulation_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_display(*_args: object, **_kwargs: object) -> None:
+        msg = "no display"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(mujoco, "Renderer", no_display)
+    with pytest.raises(mjtb.SimulationError, match="no display"):
+        mjtb.Simulation(ARM).run(0.1, render=True)
+
+
+def test_recordings_keep_the_model_they_ran() -> None:
+    sim = mjtb.Simulation(FALLING)
+    run = sim.run(0.1)
+    copies = sim.sweep({"opt.gravity": [[0, 0, -5], [0, 0, -1.62]]}, 0.1)
+    sim.gravity = [0, 0, 0]
+    assert [rec.model.opt.gravity[2] for rec in (run, *copies)] == [-9.81, -5, -1.62]
+
+
 def test_sweep_names_unstable_copies() -> None:
     with pytest.raises(mjtb.SimulationError, match=r"\[0, 2\].*unstable"):
         mjtb.Simulation(UNSTABLE, gravity=[0, 0, 0]).sweep({"qpos": [0.01, 0, 1e9]}, 0.1)
@@ -272,6 +312,30 @@ def test_meshes_resolve_next_to_their_own_model(tmp_path: Path, monkeypatch: pyt
     )
     monkeypatch.chdir(tmp_path)
     assert mjtb.Simulation(TOWER, "robot/robot.xml").model.nmesh == 1
+
+
+def test_urdf_is_recognized_by_content_not_suffix(tmp_path: Path) -> None:
+    path = shutil.copy(MODELS / "ur5" / "ur5.urdf", tmp_path / "ur5.xml")
+    assert mjtb.Simulation(path, meshdir=str(MODELS / "ur5" / "meshes" / "collision")).model.nmesh > 0
+
+
+@pytest.mark.parametrize(
+    "prefix", ["<!DOCTYPE mujoco>", "\ufeff", '<?xml version="1.0"?><!-- <robot> --><!DOCTYPE mujoco>']
+)
+def test_xml_strings_may_have_a_prolog(prefix: str) -> None:
+    assert mjtb.Simulation(prefix + FALLING).model.nbody == 2
+
+
+def test_malformed_xml_string_is_not_taken_for_a_path() -> None:
+    with pytest.raises(ValueError, match="XML"):
+        mjtb.Simulation("<!-- unclosed" + "x" * 300)
+
+
+def test_spec_and_xml_keep_setting_overrides() -> None:
+    sim = mjtb.Simulation(FALLING, timestep=5e-4, gravity=[0, 0, -1.62])
+    for copy in (mjtb.Simulation(sim.spec), mjtb.Simulation(sim.xml)):
+        assert copy.timestep == sim.timestep
+        np.testing.assert_array_equal(copy.gravity, sim.gravity)
 
 
 def test_saved_xml_reproduces_the_run(tmp_path: Path) -> None:

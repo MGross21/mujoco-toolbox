@@ -112,9 +112,10 @@ def test_set_writes_live_data_and_close_stops(monkeypatch: pytest.MonkeyPatch) -
 
 def test_exception_in_block_closes_viewer(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_viewer(monkeypatch)
-    with pytest.raises(KeyboardInterrupt), mjtb.Simulation(MODEL).launch() as viewer:
+    sim = mjtb.Simulation(MODEL)
+    with pytest.raises(KeyboardInterrupt), sim.launch():
         raise KeyboardInterrupt
-    viewer.wait(timeout=5)
+    sim.run(0.1)
 
 
 def test_open_viewer_blocks_launch_and_run(monkeypatch: pytest.MonkeyPatch) -> None:

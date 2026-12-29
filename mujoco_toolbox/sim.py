@@ -14,6 +14,7 @@ import os
 import re
 import warnings
 from contextlib import contextmanager, nullcontext
+from copy import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, TypeAlias
 
@@ -49,7 +50,17 @@ _MUJOCO_DEFAULT_MAX_GEOM: int = inspect.signature(mujoco.Renderer).parameters["m
 _INVALID_STATES = slice(mujoco.mjtWarning.mjWARN_BADQPOS.value, mujoco.mjtWarning.mjWARN_BADQACC.value + 1)
 _UNSTABLE = "The simulation became unstable; try a smaller timestep."
 
-_ROOT_TAG = re.compile(r"\s*(?:<\?.*?\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<(\w+)", re.DOTALL)
+_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+
+
+def _root_tag(xml: str) -> str | None:
+    match = re.search(r"<(\w+)", _COMMENT.sub("", xml))
+    return match and match[1]
+
+
+def _require_stable(invalid_states: memoryview) -> None:
+    if any(invalid_states):
+        raise SimulationError(_UNSTABLE)
 
 
 @contextmanager
@@ -70,16 +81,17 @@ def _load(source: Source, meshdir: str) -> tuple[mujoco.MjSpec, str | None]:
     if isinstance(source, mujoco.MjSpec):
         return source.copy(), None
     path = None
-    if (match := _ROOT_TAG.match(text := os.fspath(source))) is not None:
-        urdf = match[1] == "robot"
-        spec = mujoco.MjSpec.from_string(text if match[1] in ("mujoco", "robot") else f"<mujoco>{text}</mujoco>")
+    text = os.fspath(source).removeprefix("\ufeff")
+    if text.lstrip().startswith("<"):
+        root = _root_tag(text)
+        spec = mujoco.MjSpec.from_string(text if root in ("mujoco", "robot") else f"<mujoco>{text}</mujoco>")
     elif Path(text).is_file():
-        urdf, path = Path(text).suffix.lower() == ".urdf", str(Path(text).resolve())
+        root, path = _root_tag(Path(text).read_text("utf-8", errors="replace")), str(Path(text).resolve())
         spec = mujoco.MjSpec.from_file(text)
     else:
         msg = f"Model file not found: {text}"
         raise FileNotFoundError(msg)
-    if urdf:
+    if root == "robot":
         spec.meshdir = spec.meshdir or str(Path(meshdir).resolve())
         spec.compiler.balanceinertia = True
     return spec, path
@@ -196,7 +208,7 @@ class Simulation:
         if value <= 0:
             msg = "timestep must be positive."
             raise ValueError(msg)
-        self._model.opt.timestep = value
+        self._model.opt.timestep = self.spec.option.timestep = value
 
     @property
     def gravity(self) -> np.ndarray:
@@ -209,7 +221,7 @@ class Simulation:
         if vector.shape != (3,):
             msg = "gravity must be a 3D vector."
             raise ValueError(msg)
-        self._model.opt.gravity = vector
+        self._model.opt.gravity = self.spec.option.gravity = vector
 
     def _reset(self) -> None:
         if self._viewer is not None and self._viewer.running:
@@ -255,6 +267,8 @@ class Simulation:
     ) -> Recording:
         """Simulate ``duration`` seconds from a reset and record what happened.
 
+        Ctrl-C stops the run early and returns what it captured, with a warning.
+
         Example:
             >>> rec = sim.run(5, render=True, record_when=lambda d: d.time > 1)
 
@@ -298,11 +312,11 @@ class Simulation:
             data: dict[str, np.ndarray | list[np.ndarray]] = {}
             for key, buf in buffers.items():
                 try:
-                    data[key] = np.stack(buf) if buf else np.array([getattr(d, key)])[:0]
+                    data[key] = np.stack(buf[: len(times)]) if times else np.array([getattr(d, key)])[:0]
                 except ValueError:
-                    data[key] = buf  # size varies per step (e.g. efc_* fields)
+                    data[key] = buf[: len(times)]  # size varies per step (e.g. efc_* fields)
             return Recording(
-                model=m,
+                model=copy(m),
                 time=np.array(times),
                 data=data,
                 frames=frames[: len(frame_times)] if render else None,
@@ -313,27 +327,31 @@ class Simulation:
         vis = m.vis.global_
         vis.offwidth, vis.offheight = max(w, vis.offwidth), max(h, vis.offheight)
         max_geom = m.ngeom + _MUJOCO_DEFAULT_MAX_GEOM
-        with mujoco.Renderer(m, h, w, max_geom=max_geom) if render else nullcontext() as renderer:
-            try:
+        step = 0
+        try:
+            with mujoco.Renderer(m, h, w, max_geom=max_geom) if render else nullcontext() as renderer:
                 for step in tqdm(range(steps), desc="Simulation", unit=" steps", leave=False, disable=None):
                     mujoco.mj_step1(m, d)
+                    _require_stable(invalid_states)
                     if control is not None:
                         control(m, d)
                     if record_when is None or record_when(d):
                         if step % capture_every == 0:
-                            times.append(d.time)
                             for key, buf in buffers.items():
                                 buf.append(np.array(getattr(d, key)))
+                            times.append(d.time)
                         if renderer is not None and step % render_every == 0:
                             renderer.update_scene(d, camera)
                             renderer.render(out=frames[len(frame_times)])
                             frame_times.append(d.time)
                     finish_step(m, d)
-                    if any(invalid_states):
-                        raise SimulationError(_UNSTABLE)  # noqa: TRY301
-            except Exception as e:
-                msg = f"Simulation failed after {step * self.timestep:g}s: {e}"
-                raise SimulationError(msg, recording()) from e
+                _require_stable(invalid_states)
+        except KeyboardInterrupt:
+            msg = f"Simulation interrupted after {step * self.timestep:g}s; returning what it captured."
+            warnings.warn(msg, SimulationWarning, stacklevel=2)
+        except Exception as e:
+            msg = f"Simulation failed after {step * self.timestep:g}s: {e}"
+            raise SimulationError(msg, recording()) from e
         return recording()
 
     def settle(self, *, tol: float = 1e-3, window: float = 0.1, max_time: float = 10) -> Self:
@@ -359,8 +377,7 @@ class Simulation:
         needed, still = max(1, round(window / self.timestep)), 0
         for _ in range(round(max_time / self.timestep)):
             mujoco.mj_step(m, d)
-            if any(invalid_states):
-                raise SimulationError(_UNSTABLE)
+            _require_stable(invalid_states)
             still = still + 1 if np.abs(d.qvel).max(initial=0) < tol else 0
             if still >= needed:
                 break
@@ -454,14 +471,15 @@ class Simulation:
             msg = f"Sweep copies {list(e.ids)} failed."
             raise SimulationError(msg) from e
 
-        copy = mujoco.MjData(self._model)
-        if unstable := [i for i in range(copies) if b.get_data(i, copy).warning.number[_INVALID_STATES].any()]:
+        data = mujoco.MjData(self._model)
+        if unstable := [i for i in range(copies) if b.get_data(i, data).warning.number[_INVALID_STATES].any()]:
             msg = f"Sweep copies {unstable} failed: {_UNSTABLE}"
             raise SimulationError(msg)
 
         times = out["time"]
+        models = [b.get_model(i) for i in range(copies)] if model_keys else [copy(self._model)] * copies
         return [
-            Recording(model=self._model, time=times[i], data={k: v[i] for k, v in out.items() if k in keys})
+            Recording(model=models[i], time=times[i], data={k: v[i] for k, v in out.items() if k in keys})
             for i in range(copies)
         ]
 
