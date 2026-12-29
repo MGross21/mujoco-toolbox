@@ -108,6 +108,15 @@ rec.save_data("run.npz")  # np.load("run.npz")["qpos"]
 
 Omit `capture` to record `mjtb.DEFAULT_CAPTURE`, or pass `capture="all"` to record every numeric field. Each run returns a new `Recording`, so runs can be compared side by side.
 
+If a run fails, for example because the simulation becomes unstable, the `SimulationError` keeps what was captured up to then:
+
+```python
+try:
+    rec = mjtb.Simulation("path/to/xml").run()
+except mjtb.SimulationError as e:
+    rec = e.recording
+```
+
 ## Rendering
 
 ```python

@@ -13,7 +13,7 @@ import inspect
 import os
 import re
 import warnings
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, TypeAlias
 
@@ -45,26 +45,24 @@ Source: TypeAlias = "str | os.PathLike[str] | mujoco.MjSpec"
 
 _MUJOCO_DEFAULT_MAX_GEOM: int = inspect.signature(mujoco.Renderer).parameters["max_geom"].default
 
-_SHARED_NAMESPACE_WARNING = "Attaching a spec with an empty prefix"
+# MuJoCo resets the data when it counts any of these: BADQPOS, BADQVEL, BADQACC.
+_INVALID_STATES = slice(mujoco.mjtWarning.mjWARN_BADQPOS.value, mujoco.mjtWarning.mjWARN_BADQACC.value + 1)
+_UNSTABLE = "The simulation became unstable; try a smaller timestep."
 
 _ROOT_TAG = re.compile(r"\s*(?:<\?.*?\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<(\w+)", re.DOTALL)
 
 
 @contextmanager
 def _shared_namespace() -> Generator[None, None, None]:
-    """Silence MuJoCo's empty-prefix warning; re-emit any other as a SimulationWarning."""
-    issued: list[str] = []
+    """Silence MuJoCo's empty-prefix warning, and its console copy of the Python warnings it raises."""
     previous = mujoco.get_mju_user_warning()
-    mujoco.set_mju_user_warning(issued.append)
+    mujoco.set_mju_user_warning(lambda _message: None)
     try:
         with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", _SHARED_NAMESPACE_WARNING, UserWarning)
+            warnings.filterwarnings("ignore", "Attaching a spec with an empty prefix", UserWarning)
             yield
     finally:
         mujoco.set_mju_user_warning(previous)
-    for message in issued:
-        if not message.startswith(_SHARED_NAMESPACE_WARNING):
-            warnings.warn(message, SimulationWarning, stacklevel=3)
 
 
 def _load(source: Source, meshdir: str) -> tuple[mujoco.MjSpec, str | None]:
@@ -278,7 +276,8 @@ class Simulation:
 
         Raises:
             ValueError: If a setting is out of range.
-            SimulationError: If stepping or rendering fails, or the viewer is open.
+            SimulationError: If the run fails or becomes unstable, with what it
+                captured so far as ``recording``, or if the viewer is open.
 
         """
         steps, capture_every, keys = self._schedule(duration, capture_rate, capture)
@@ -287,25 +286,36 @@ class Simulation:
             raise ValueError(msg)
         self._reset()
         m, d, control = self._model, self._data, self.controller
+        invalid_states = d.warning.number[_INVALID_STATES].data  # live view
         render_every = max(1, round(1 / (fps * self.timestep)))
+        w, h = resolution or self._resolution
         times: list[float] = []
         buffers: dict[str, list[np.ndarray]] = {k: [] for k in keys}
-        frames = np.empty((0, 0, 0, 3), dtype=np.uint8)
+        frames = np.empty((steps // render_every + 1 if render else 0, h, w, 3), dtype=np.uint8)
         frame_times: list[float] = []
 
-        with ExitStack() as stack:
-            renderer = None
-            if render:
-                vis = m.vis.global_
-                w, h = resolution or self._resolution
-                vis.offwidth, vis.offheight = max(w, vis.offwidth), max(h, vis.offheight)
-                renderer = stack.enter_context(mujoco.Renderer(m, h, w, max_geom=m.ngeom + _MUJOCO_DEFAULT_MAX_GEOM))
-                frames = np.empty((steps // render_every + 1, h, w, 3), dtype=np.uint8)
-            progress = stack.enter_context(
-                tqdm(total=steps, desc="Simulation", unit=" steps", leave=False, disable=None)
+        def recording() -> Recording:
+            data: dict[str, np.ndarray | list[np.ndarray]] = {}
+            for key, buf in buffers.items():
+                try:
+                    data[key] = np.stack(buf) if buf else np.array([getattr(d, key)])[:0]
+                except ValueError:
+                    data[key] = buf  # size varies per step (e.g. efc_* fields)
+            return Recording(
+                model=m,
+                time=np.array(times),
+                data=data,
+                frames=frames[: len(frame_times)] if render else None,
+                frame_times=np.array(frame_times) if render else None,
+                fps=1 / (render_every * self.timestep),
             )
+
+        vis = m.vis.global_
+        vis.offwidth, vis.offheight = max(w, vis.offwidth), max(h, vis.offheight)
+        max_geom = m.ngeom + _MUJOCO_DEFAULT_MAX_GEOM
+        with mujoco.Renderer(m, h, w, max_geom=max_geom) if render else nullcontext() as renderer:
             try:
-                for step in range(steps):
+                for step in tqdm(range(steps), desc="Simulation", unit=" steps", leave=False, disable=None):
                     mujoco.mj_step1(m, d)
                     if control is not None:
                         control(m, d)
@@ -319,25 +329,12 @@ class Simulation:
                             renderer.render(out=frames[len(frame_times)])
                             frame_times.append(d.time)
                     finish_step(m, d)
-                    progress.update()
+                    if any(invalid_states):
+                        raise SimulationError(_UNSTABLE)  # noqa: TRY301
             except Exception as e:
-                msg = f"Simulation failed at t={d.time:g}s."
-                raise SimulationError(msg) from e
-
-        data: dict[str, np.ndarray | list[np.ndarray]] = {}
-        for key, buf in buffers.items():
-            try:
-                data[key] = np.stack(buf) if buf else np.array([getattr(d, key)])[:0]
-            except ValueError:
-                data[key] = buf  # size varies per step (e.g. efc_* fields)
-        return Recording(
-            model=m,
-            time=np.array(times),
-            data=data,
-            frames=frames[: len(frame_times)] if render else None,
-            frame_times=np.array(frame_times) if render else None,
-            fps=1 / (render_every * self.timestep),
-        )
+                msg = f"Simulation failed after {step * self.timestep:g}s: {e}"
+                raise SimulationError(msg, recording()) from e
+        return recording()
 
     def settle(self, *, tol: float = 1e-3, window: float = 0.1, max_time: float = 10) -> Self:
         """Let the model come to rest, and start every later run from there.
@@ -353,14 +350,17 @@ class Simulation:
             The simulation, for chaining.
 
         Raises:
-            SimulationError: If the viewer is open.
+            SimulationError: If the simulation becomes unstable, or the viewer is open.
 
         """
         self._reset()
         m, d = self._model, self._data
+        invalid_states = d.warning.number[_INVALID_STATES].data  # live view
         needed, still = max(1, round(window / self.timestep)), 0
         for _ in range(round(max_time / self.timestep)):
             mujoco.mj_step(m, d)
+            if any(invalid_states):
+                raise SimulationError(_UNSTABLE)
             still = still + 1 if np.abs(d.qvel).max(initial=0) < tol else 0
             if still >= needed:
                 break
@@ -407,7 +407,7 @@ class Simulation:
         Raises:
             ValueError: If ``values`` is empty, sets ``opt.timestep``, or has
                 mismatched shapes.
-            SimulationError: If a controller is set or a copy fails.
+            SimulationError: If a controller is set, or a copy fails or becomes unstable.
 
         """
         import mujoco.batch  # noqa: PLC0415
@@ -427,23 +427,23 @@ class Simulation:
 
         try:
             b = mujoco.batch.Batch(self._model, copies, nthread, persistent=True)
-            state = {k: a for k, a in arrays.items() if k not in mujoco.batch.MODEL_FIELDS}
-            for k in arrays.keys() - state.keys():
+            model_keys = arrays.keys() & mujoco.batch.MODEL_FIELDS
+            for k in model_keys:
                 field = b.expand(k)
                 field[...] = arrays[k].reshape(field.shape)
-            if len(state) < len(arrays):
+            if model_keys:
                 b.set_const()
             keyframe = -1 if self.keyframe is None else self._model.key(self.keyframe).id
             b.reset(keyframe=keyframe, stage=mujoco.mjtStage.mjSTAGE_NONE.value)
             for k, value in self.initial_conditions.items():
                 b.bind(k)[...] = value
-            for k, a in state.items():
+            for k in arrays.keys() - model_keys:
                 field = b.bind(k)
-                field[...] = a.reshape(field.shape)
+                field[...] = arrays[k].reshape(field.shape)
             b.forward(stage=mujoco.mjtStage.mjSTAGE_VEL.value)
 
             bound = {k: b.bind(k) for k in ["time", *keys] if k in mujoco.batch.DATA_FIELDS}
-            captures = -(-steps // capture_every)
+            captures = len(range(0, steps, capture_every))
             out = {k: np.empty((copies, captures, *v.shape[1:]), v.dtype) for k, v in bound.items()}
             for i in range(captures):
                 if i:
@@ -453,6 +453,11 @@ class Simulation:
         except mujoco.batch.SimulationError as e:
             msg = f"Sweep copies {list(e.ids)} failed."
             raise SimulationError(msg) from e
+
+        copy = mujoco.MjData(self._model)
+        if unstable := [i for i in range(copies) if b.get_data(i, copy).warning.number[_INVALID_STATES].any()]:
+            msg = f"Sweep copies {unstable} failed: {_UNSTABLE}"
+            raise SimulationError(msg)
 
         times = out["time"]
         return [

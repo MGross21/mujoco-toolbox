@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from contextlib import suppress
 from pathlib import Path
 
 import imageio.v3 as iio
@@ -18,6 +19,9 @@ import mujoco_toolbox as mjtb
 
 PENDULUM, SLIDER, ARM, TOWER = (SCENES / f"{name}.xml" for name in ("pendulum", "slider", "arm", "tower"))
 FALLING = '<mujoco><worldbody><body name="ball" pos="0 0 100"><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
+UNSTABLE = """
+<mujoco><worldbody><body><joint type="slide" stiffness="-1e7"/><geom size=".1"/></body></worldbody></mujoco>
+"""
 INTEGRATORS = [
     mujoco.mjtIntegrator.mjINT_EULER,
     mujoco.mjtIntegrator.mjINT_RK4,
@@ -50,14 +54,9 @@ def test_free_fall_matches_analytic_solution_on_every_planet() -> None:
 def test_run_sweep_and_mj_step_agree(scene: Path, integrator: mujoco.mjtIntegrator) -> None:
     sim = mjtb.Simulation(scene)
     sim.model.opt.integrator = integrator
-    ctrl = np.full(sim.model.nu, 0.3)
-    sim.initial_conditions["ctrl"] = ctrl
+    sim.initial_conditions["ctrl"] = np.full(sim.model.nu, 0.3)
     run = sim.run(1, capture_rate=1 / sim.timestep)
-    (copy,) = sim.sweep(
-        {"ctrl": ctrl[None]} if sim.model.nu else {"qvel": np.zeros((1, sim.model.nv))},
-        1,
-        capture_rate=1 / sim.timestep,
-    )
+    (copy,) = sim.sweep({"qvel": np.zeros((1, sim.model.nv))}, 1, capture_rate=1 / sim.timestep)
     for field in mjtb.DEFAULT_CAPTURE:
         np.testing.assert_allclose(run.data[field], copy.data[field], atol=1e-9, err_msg=field)
     sim._reset()
@@ -98,6 +97,28 @@ def test_run_after_settle_continues_the_settled_state() -> None:
     np.testing.assert_allclose(heights, [0.1, 0.3, 0.5], atol=5e-3)
 
 
+def test_unstable_simulation_raises_and_keeps_earlier_data() -> None:
+    sim = mjtb.Simulation(UNSTABLE, initial_conditions={"qpos": [0.01]})
+    with pytest.raises(mjtb.SimulationError, match=r"after 0\.\d+s: .*unstable.*timestep") as error:
+        sim.run(1, capture_rate=500)
+    rec = error.value.recording
+    assert rec is not None
+    assert len(rec.time) > 1
+    assert (np.diff(rec.time) > 0).all()
+    with pytest.raises(mjtb.SimulationError, match="unstable"):
+        sim.settle()
+
+
+def test_unstable_first_step_raises() -> None:
+    with pytest.raises(mjtb.SimulationError, match="unstable"):
+        mjtb.Simulation(UNSTABLE, initial_conditions={"qpos": [1e9]}).run(0.002)
+
+
+def test_sweep_names_unstable_copies() -> None:
+    with pytest.raises(mjtb.SimulationError, match=r"\[0, 2\].*unstable"):
+        mjtb.Simulation(UNSTABLE, gravity=[0, 0, 0]).sweep({"qpos": [0.01, 0, 1e9]}, 0.1)
+
+
 def test_arm_servos_from_keyframe_to_target() -> None:
     def reach(_model: mujoco.MjModel, data: mujoco.MjData) -> None:
         data.ctrl[:] = [0.2, 0.4]
@@ -117,9 +138,8 @@ def test_signal_controllers_drive_only_their_actuators() -> None:
 
 
 def test_signal_controller_needs_actuators() -> None:
-    with pytest.raises(mjtb.SimulationError) as error:
+    with pytest.raises(mjtb.SimulationError, match="no actuators"):
         mjtb.Simulation(PENDULUM, controller=mjtb.sin(delay=1)).run(0.1)
-    assert "no actuators" in str(error.value.__cause__)
     rec = mjtb.Simulation(PENDULUM, controller=mjtb.step(amplitude=0.3, axis=0)).run(0.1)
     assert rec.data["qpos"][-1, 0] == pytest.approx(0.3)
 
@@ -131,9 +151,11 @@ def test_controller_failure_reports_time_and_leaves_simulation_usable() -> None:
             raise OSError(msg)
 
     sim = mjtb.Simulation(ARM, controller=fail_late)
-    with pytest.raises(mjtb.SimulationError, match=r"t=0\.05") as error:
+    with pytest.raises(mjtb.SimulationError, match=r"after 0\.05s: servo offline") as error:
         sim.run(1)
     assert isinstance(error.value.__cause__, OSError)
+    assert error.value.recording is not None
+    np.testing.assert_allclose(error.value.recording.time, np.arange(5) / 100, atol=1e-9)
     sim.controller = None
     assert len(sim.run(0.1).time) == 10
 
@@ -211,9 +233,7 @@ def test_empty_recording_keeps_field_shapes(kwargs: dict) -> None:
 
 def test_recordings_can_be_compared() -> None:
     sim = mjtb.Simulation(PENDULUM)
-    first, second = sim.run(0.1), sim.run(0.1)
-    assert first != second
-    assert first in [second, first]
+    assert sim.run(0.1) != sim.run(0.1)
 
 
 def test_fragments_may_refer_to_earlier_sources() -> None:
@@ -228,6 +248,12 @@ def test_fragments_may_refer_to_earlier_sources() -> None:
     rec = sim.run(0.5)
     assert rec.data["ctrl"].shape[1] == rec.data["sensordata"].shape[1] == 1
     assert not np.allclose(rec.data["qpos"], mjtb.Simulation(PENDULUM).run(0.5).data["qpos"])
+
+
+def test_merge_conflict_warns_once() -> None:
+    with pytest.warns(UserWarning, match="keeping parent value") as caught:
+        mjtb.Simulation(PENDULUM, '<option timestep="0.5"/>')
+    assert len({str(w.message) for w in caught}) == len(caught) == 1
 
 
 def test_robot_keeps_its_dynamics_inside_a_scene() -> None:
@@ -304,8 +330,9 @@ def test_digital_twin_in_a_real_window() -> None:
     with sim.launch(show_menu=False) as viewer:
         deadline = time.perf_counter() + 20
         while sim.data.time < 0.1:
-            viewer.wait(0) if not viewer.running else time.sleep(0.01)
+            assert viewer.running
             assert time.perf_counter() < deadline
+            time.sleep(0.01)
         viewer.set(qpos=[0.4, -0.6], qvel=[0, 0])
         with viewer.lock:
             np.testing.assert_allclose(sim.data.qpos, [0.4, -0.6], atol=1e-3)
@@ -324,13 +351,12 @@ def test_studio_serves_the_browser_viewer() -> None:
     try:
         for _ in range(60):
             assert server.poll() is None
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as page:
-                    assert page.status == 200
-                    return
-            except OSError:
-                time.sleep(0.5)
-        pytest.fail("Studio never answered.")
+            with suppress(OSError), urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as page:
+                assert page.status == 200
+                break
+            time.sleep(0.5)
+        else:
+            pytest.fail("Studio never answered.")
     finally:
         server.kill()
         server.wait()
