@@ -39,7 +39,7 @@ from .recording import Recording
 from .sim import DEFAULT_CAPTURE, Simulation
 from .viewer import Viewer
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 __author__ = "Michael Gross"
 __license__ = "MIT"
 __all__ = [
