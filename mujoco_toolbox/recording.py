@@ -43,7 +43,7 @@ _BODY_FIELDS = frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True, repr=False)
+@dataclass(frozen=True, slots=True, repr=False, eq=False)
 class Recording:
     """What one :meth:`~mujoco_toolbox.sim.Simulation.run` captured.
 
@@ -178,5 +178,8 @@ class Recording:
         arrays = {k: v for k, v in self.data.items() if isinstance(v, np.ndarray)}
         if skipped := sorted(self.data.keys() - arrays.keys()):
             warnings.warn(f"Skipped variable-size fields: {', '.join(skipped)}.", SimulationWarning, stacklevel=2)
-        np.savez(path, allow_pickle=False, time=self.time, **arrays)
-        return str(Path(path).with_suffix(".npz").resolve())
+        path = Path(path)
+        if path.suffix != ".npz":
+            path = path.with_name(f"{path.name}.npz")
+        np.savez(path, allow_pickle=False, **(arrays | {"time": self.time}))
+        return str(path.resolve())

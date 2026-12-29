@@ -23,7 +23,7 @@ from tqdm.auto import tqdm
 
 from .errors import SimulationError, SimulationWarning
 from .recording import Recording
-from .viewer import Viewer
+from .viewer import Viewer, finish_step
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping
@@ -114,6 +114,7 @@ class Simulation:
         FileNotFoundError: If a model file does not exist.
         TypeError: If ``controller`` is not callable.
         KeyError: If ``keyframe`` names no keyframe.
+        IndexError: If ``keyframe`` is an index out of range.
 
     """
 
@@ -145,6 +146,7 @@ class Simulation:
         self.spec: mujoco.MjSpec = merged
         self._data = mujoco.MjData(self._model)
         self._viewer: Viewer | None = None
+        self._resolution = self._model.vis.global_.offwidth, self._model.vis.global_.offheight
 
         if timestep is not None:
             self.timestep = timestep
@@ -225,12 +227,11 @@ class Simulation:
 
     def _schedule(self, duration: float, capture_rate: float, capture: CaptureSpec) -> tuple[int, int, list[str]]:
         """Steps to simulate, steps between captures, and the fields to capture."""
-        max_rate = 1 / self.timestep
         if duration < 0:
             msg = "duration must be non-negative."
             raise ValueError(msg)
-        if not 0 < capture_rate <= max_rate:
-            msg = f"capture_rate must be in (0, {max_rate:g}], one capture per timestep at most."
+        if capture_rate <= 0:
+            msg = "capture_rate must be positive."
             raise ValueError(msg)
         d = self._data
         if capture == "all":
@@ -240,7 +241,7 @@ class Simulation:
             if invalid := [k for k in keys if not isinstance(getattr(d, k, None), np.ndarray | int | float)]:
                 msg = f"Cannot capture {', '.join(invalid)}: not numeric MjData fields."
                 raise ValueError(msg)
-        return int(duration / self.timestep), max(1, int(max_rate / capture_rate)), keys
+        return round(duration / self.timestep), max(1, round(1 / (capture_rate * self.timestep))), keys
 
     def run(  # noqa: C901
         self,
@@ -262,9 +263,10 @@ class Simulation:
         Args:
             duration: Simulated seconds.
             capture: ``MjData`` fields to record, or ``"all"``.
-            capture_rate: Captures per simulated second.
+            capture_rate: Captures per simulated second, rounded to a whole
+                number of timesteps apart.
             render: Render frames offscreen.
-            fps: Frames per simulated second.
+            fps: Frames per simulated second, rounded like ``capture_rate``.
             resolution: Frame size ``(width, height)``. Defaults to the
                 model's ``<visual><global offwidth offheight>``.
             camera: Camera name or id. Defaults to the free camera.
@@ -285,7 +287,7 @@ class Simulation:
             raise ValueError(msg)
         self._reset()
         m, d, control = self._model, self._data, self.controller
-        render_every = max(1, int(1 / (fps * self.timestep)))
+        render_every = max(1, round(1 / (fps * self.timestep)))
         times: list[float] = []
         buffers: dict[str, list[np.ndarray]] = {k: [] for k in keys}
         frames = np.empty((0, 0, 0, 3), dtype=np.uint8)
@@ -295,7 +297,7 @@ class Simulation:
             renderer = None
             if render:
                 vis = m.vis.global_
-                w, h = resolution or (vis.offwidth, vis.offheight)
+                w, h = resolution or self._resolution
                 vis.offwidth, vis.offheight = max(w, vis.offwidth), max(h, vis.offheight)
                 renderer = stack.enter_context(mujoco.Renderer(m, h, w, max_geom=m.ngeom + _MUJOCO_DEFAULT_MAX_GEOM))
                 frames = np.empty((steps // render_every + 1, h, w, 3), dtype=np.uint8)
@@ -316,7 +318,7 @@ class Simulation:
                             renderer.update_scene(d, camera)
                             renderer.render(out=frames[len(frame_times)])
                             frame_times.append(d.time)
-                    mujoco.mj_step2(m, d)
+                    finish_step(m, d)
                     progress.update()
             except Exception as e:
                 msg = f"Simulation failed at t={d.time:g}s."
@@ -325,7 +327,7 @@ class Simulation:
         data: dict[str, np.ndarray | list[np.ndarray]] = {}
         for key, buf in buffers.items():
             try:
-                data[key] = np.stack(buf)
+                data[key] = np.stack(buf) if buf else np.array([getattr(d, key)])[:0]
             except ValueError:
                 data[key] = buf  # size varies per step (e.g. efc_* fields)
         return Recording(
@@ -334,15 +336,15 @@ class Simulation:
             data=data,
             frames=frames[: len(frame_times)] if render else None,
             frame_times=np.array(frame_times) if render else None,
-            fps=fps,
+            fps=1 / (render_every * self.timestep),
         )
 
     def settle(self, *, tol: float = 1e-3, window: float = 0.1, max_time: float = 10) -> Self:
         """Let the model come to rest, and start every later run from there.
 
         Simulates from a reset without the controller until every ``|qvel|``
-        stays below ``tol`` for ``window`` seconds, then stores that ``qpos``
-        in :attr:`initial_conditions`.
+        stays below ``tol`` for ``window`` seconds, then stores the resulting
+        ``qpos``, ``qvel`` and ``act`` in :attr:`initial_conditions`.
 
         Example:
             >>> sim.settle().run(render=True)
@@ -364,12 +366,12 @@ class Simulation:
                 break
         else:
             warnings.warn(
-                f"Model did not settle within {max_time}s; using its last pose.", SimulationWarning, stacklevel=2
+                f"Model did not settle within {max_time}s; using its last state.", SimulationWarning, stacklevel=2
             )
-        self.initial_conditions["qpos"] = d.qpos.copy()
+        self.initial_conditions |= {"qpos": d.qpos.copy(), "qvel": d.qvel.copy(), "act": d.act.copy()}
         return self
 
-    def sweep(
+    def sweep(  # noqa: C901
         self,
         values: Mapping[str, ArrayLike],
         duration: float = 10,
@@ -391,18 +393,20 @@ class Simulation:
             values: Per-copy values, each with the number of copies as its first
                 axis. Keys are ``MjData`` state fields (``qpos``, ``qvel``,
                 ``ctrl``, ...) or ``MjModel`` fields (``body_mass``,
-                ``opt.gravity``, ...).
+                ``opt.gravity``, ...) other than ``opt.timestep``.
             duration: Simulated seconds.
             capture: ``MjData`` fields to record, or ``"all"``. Fields that
                 vary in size are skipped.
-            capture_rate: Captures per simulated second.
+            capture_rate: Captures per simulated second, rounded to a whole
+                number of timesteps apart.
             nthread: Worker threads. ``0`` uses one per CPU.
 
         Returns:
             One :class:`~mujoco_toolbox.recording.Recording` per copy, in order.
 
         Raises:
-            ValueError: If ``values`` is empty or its first axes differ.
+            ValueError: If ``values`` is empty, sets ``opt.timestep``, or has
+                mismatched shapes.
             SimulationError: If a controller is set or a copy fails.
 
         """
@@ -411,6 +415,9 @@ class Simulation:
         if self.controller is not None:
             msg = "sweep() cannot call Python controllers; give a constant 'ctrl' in values instead."
             raise SimulationError(msg)
+        if "opt.timestep" in values:
+            msg = "sweep() cannot vary opt.timestep; run one Simulation per timestep instead."
+            raise ValueError(msg)
         arrays = {k: np.asarray(v) for k, v in values.items()}
         if len(sizes := {len(a) for a in arrays.values()}) != 1:
             msg = "sweep() needs values that all share the same number of copies."
@@ -422,13 +429,17 @@ class Simulation:
             b = mujoco.batch.Batch(self._model, copies, nthread, persistent=True)
             state = {k: a for k, a in arrays.items() if k not in mujoco.batch.MODEL_FIELDS}
             for k in arrays.keys() - state.keys():
-                b.expand(k)[...] = arrays[k]
+                field = b.expand(k)
+                field[...] = arrays[k].reshape(field.shape)
             if len(state) < len(arrays):
                 b.set_const()
             keyframe = -1 if self.keyframe is None else self._model.key(self.keyframe).id
             b.reset(keyframe=keyframe, stage=mujoco.mjtStage.mjSTAGE_NONE.value)
-            for k, a in (self.initial_conditions | state).items():
-                b.bind(k)[...] = a
+            for k, value in self.initial_conditions.items():
+                b.bind(k)[...] = value
+            for k, a in state.items():
+                field = b.bind(k)
+                field[...] = a.reshape(field.shape)
             b.forward(stage=mujoco.mjtStage.mjSTAGE_VEL.value)
 
             bound = {k: b.bind(k) for k in ["time", *keys] if k in mujoco.batch.DATA_FIELDS}
@@ -443,7 +454,7 @@ class Simulation:
             msg = f"Sweep copies {list(e.ids)} failed."
             raise SimulationError(msg) from e
 
-        times = out.pop("time")
+        times = out["time"]
         return [
             Recording(model=self._model, time=times[i], data={k: v[i] for k, v in out.items() if k in keys})
             for i in range(copies)

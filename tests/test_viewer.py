@@ -11,6 +11,7 @@ import mujoco.viewer
 import numpy as np
 import pytest
 from helpers import BOX_AND_LEG as MODEL
+from helpers import SCENES
 
 import mujoco_toolbox as mjtb
 
@@ -64,6 +65,24 @@ def test_launch_runs_controller_in_real_time(monkeypatch: pytest.MonkeyPatch) ->
     assert elapsed == pytest.approx(10 / 60, rel=0.3)
     assert sim.data.time == pytest.approx(10 / 60, rel=0.05)
     assert len(calls) == round(sim.data.time / sim.timestep)
+
+
+@pytest.mark.parametrize("timestep", [0.002, 0.01, 0.05])
+def test_simulated_time_tracks_displayed_frames(monkeypatch: pytest.MonkeyPatch, timestep: float) -> None:
+    patch_viewer(monkeypatch, frames=30)
+    sim = mjtb.Simulation(MODEL, timestep=timestep)
+    sim.launch().wait(timeout=5)
+    assert sim.data.time == pytest.approx(30 / 60, abs=timestep)
+
+
+def test_viewer_honors_rk4(monkeypatch: pytest.MonkeyPatch) -> None:
+    patch_viewer(monkeypatch, frames=60)
+    sim = mjtb.Simulation(SCENES / "pendulum.xml")
+    sim.launch().wait(timeout=5)
+    expected = mujoco.MjData(sim.model)
+    while expected.time < sim.data.time - sim.timestep / 2:
+        mujoco.mj_step(sim.model, expected)
+    np.testing.assert_allclose(sim.data.qpos, expected.qpos, atol=1e-9)
 
 
 def test_quit_keys_close_viewer(monkeypatch: pytest.MonkeyPatch) -> None:

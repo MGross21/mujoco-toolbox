@@ -1,0 +1,14 @@
+<mujoco model="slider">
+    <worldbody>
+        <body name="cart">
+            <joint name="slide" type="slide" axis="1 0 0" damping="5" stiffness="20"/>
+            <geom type="box" size=".1 .1 .1" mass="1"/>
+        </body>
+    </worldbody>
+    <actuator>
+        <general name="valve" joint="slide" dyntype="filter" dynprm=".05" gainprm="10"/>
+    </actuator>
+    <keyframe>
+        <key name="moving" qvel="1" act="1"/>
+    </keyframe>
+</mujoco>

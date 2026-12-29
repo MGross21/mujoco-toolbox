@@ -1,0 +1,9 @@
+<mujoco model="pendulum">
+    <option timestep="0.01" integrator="RK4"/>
+    <worldbody>
+        <body name="bob" pos="0 0 1">
+            <joint name="hinge" axis="0 1 0"/>
+            <geom type="capsule" size=".02" fromto="0 0 0 .5 0 0" mass="1"/>
+        </body>
+    </worldbody>
+</mujoco>

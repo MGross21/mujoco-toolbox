@@ -1,0 +1,31 @@
+<mujoco model="arm">
+    <compiler angle="radian"/>
+    <option timestep="0.002" integrator="implicitfast"/>
+    <default>
+        <joint axis="0 1 0" damping="1"/>
+        <geom type="capsule" size=".03" mass=".5" contype="0" conaffinity="0"/>
+        <position kp="100"/>
+    </default>
+    <worldbody>
+        <body name="upper" pos="0 0 1">
+            <joint name="shoulder" range="-3 3"/>
+            <geom fromto="0 0 0 .3 0 0"/>
+            <body name="fore" pos=".3 0 0">
+                <joint name="elbow" range="-3 3"/>
+                <geom fromto="0 0 0 .3 0 0"/>
+                <site name="tip" pos=".3 0 0"/>
+            </body>
+        </body>
+    </worldbody>
+    <actuator>
+        <position name="shoulder_servo" joint="shoulder" ctrlrange="-3 3"/>
+        <position name="elbow_servo" joint="elbow" ctrlrange="-3 3"/>
+    </actuator>
+    <sensor>
+        <jointpos name="shoulder_angle" joint="shoulder"/>
+        <framepos name="tip_pos" objtype="site" objname="tip"/>
+    </sensor>
+    <keyframe>
+        <key name="home" qpos=".5 -1" ctrl=".5 -1"/>
+    </keyframe>
+</mujoco>

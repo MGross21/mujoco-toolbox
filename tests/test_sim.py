@@ -55,7 +55,6 @@ def test_missing_file(path: object) -> None:
     [
         ({"duration": -1}, "duration"),
         ({"capture_rate": 0}, "capture_rate"),
-        ({"capture_rate": 501}, "one capture per timestep"),
         ({"capture": {"qpos", "nope"}}, "nope"),
         ({"fps": 0}, "fps"),
     ],
@@ -143,7 +142,7 @@ def test_controllers() -> None:
     assert d.qpos[0] == 2
     assert mjtb.sin().__name__ == "sin"
     with pytest.raises(ValueError, match="both"):
-        mjtb.step(joint=[0], axis=0)
+        mjtb.step(actuators=[0], axis=0)
 
 
 GRID_FLOOR = '<mujoco><worldbody><geom type="plane" size="1 1 .1" material="grid"/></worldbody></mujoco>'

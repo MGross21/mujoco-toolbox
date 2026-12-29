@@ -6,7 +6,9 @@ the simulation calls every step:
     >>> import mujoco_toolbox as mjtb
     >>> mjtb.Simulation("robot.xml", controller=mjtb.sin(amplitude=0.5, frequency=2)).run()
 
-Unless ``joint`` or ``axis`` is given, signals drive every actuator's ``ctrl``.
+Unless ``actuators`` or ``axis`` is given, signals drive every actuator's ``ctrl``.
+A model without actuators, such as a plain URDF, needs some added first, e.g.
+``Simulation("robot.urdf", '<actuator><motor joint="elbow"/></actuator>')``.
 Any function or :func:`functools.partial` with that signature works as a
 custom controller.
 """
@@ -31,25 +33,28 @@ _rng = np.random.default_rng()
 def _signal(
     name: str,
     signal: Callable[[float], float],
-    joint: Iterable[int] | None,
+    actuators: Iterable[int] | None,
     axis: int | None,
     delay: float,
 ) -> Controller:
     if delay < 0:
         msg = "Delay must be non-negative."
         raise ValueError(msg)
-    if joint is not None and axis is not None:
-        msg = "Cannot specify both 'joint' and 'axis'."
+    if actuators is not None and axis is not None:
+        msg = "Cannot specify both 'actuators' and 'axis'."
         raise ValueError(msg)
-    actuators = slice(None) if joint is None else list(joint)
+    driven = slice(None) if actuators is None else list(actuators)
 
     def control(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        if axis is None and not model.nu:
+            msg = "The model has no actuators to control; add an <actuator> section or set 'axis'."
+            raise ValueError(msg)
         if data.time < delay:
             return
         if axis is not None:
             data.qpos[axis] = signal(data.time)
-        elif model.nu:
-            data.ctrl[actuators] = signal(data.time)
+        else:
+            data.ctrl[driven] = signal(data.time)
 
     control.__name__ = control.__qualname__ = name
     return control
@@ -58,7 +63,7 @@ def _signal(
 def step(
     *,
     amplitude: float = 1,
-    joint: Iterable[int] | None = None,
+    actuators: Iterable[int] | None = None,
     axis: int | None = None,
     delay: float = 0,
 ) -> Controller:
@@ -66,12 +71,12 @@ def step(
 
     Args:
         amplitude: Step height.
-        joint: Actuator indices to drive. Defaults to all.
+        actuators: Actuator indices to drive. Defaults to all.
         axis: ``qpos`` index to set directly, instead of actuators.
         delay: Seconds to wait before stepping.
 
     """
-    return _signal("step", lambda _t: amplitude, joint, axis, delay)
+    return _signal("step", lambda _t: amplitude, actuators, axis, delay)
 
 
 def sin(
@@ -79,7 +84,7 @@ def sin(
     amplitude: float = 1,
     frequency: float = 1,
     phase: float = 0,
-    joint: Iterable[int] | None = None,
+    actuators: Iterable[int] | None = None,
     delay: float = 0,
 ) -> Controller:
     """Drive a sine wave of the given amplitude, frequency and phase.
@@ -88,11 +93,11 @@ def sin(
         amplitude: Peak value.
         frequency: Frequency in Hz.
         phase: Phase shift in radians.
-        joint: Actuator indices to drive. Defaults to all.
+        actuators: Actuator indices to drive. Defaults to all.
         delay: Seconds to wait before starting.
 
     """
-    return _signal("sin", lambda t: amplitude * np.sin(2 * np.pi * frequency * t + phase), joint, None, delay)
+    return _signal("sin", lambda t: amplitude * np.sin(2 * np.pi * frequency * t + phase), actuators, None, delay)
 
 
 def cos(
@@ -100,7 +105,7 @@ def cos(
     amplitude: float = 1,
     frequency: float = 1,
     phase: float = 0,
-    joint: Iterable[int] | None = None,
+    actuators: Iterable[int] | None = None,
     delay: float = 0,
 ) -> Controller:
     """Drive a cosine wave of the given amplitude, frequency and phase.
@@ -109,17 +114,17 @@ def cos(
         amplitude: Peak value.
         frequency: Frequency in Hz.
         phase: Phase shift in radians.
-        joint: Actuator indices to drive. Defaults to all.
+        actuators: Actuator indices to drive. Defaults to all.
         delay: Seconds to wait before starting.
 
     """
-    return _signal("cos", lambda t: amplitude * np.cos(2 * np.pi * frequency * t + phase), joint, None, delay)
+    return _signal("cos", lambda t: amplitude * np.cos(2 * np.pi * frequency * t + phase), actuators, None, delay)
 
 
 def random(
     *,
     amplitude: float = 1,
-    joint: Iterable[int] | None = None,
+    actuators: Iterable[int] | None = None,
     axis: int | None = None,
     delay: float = 0,
 ) -> Controller:
@@ -127,9 +132,9 @@ def random(
 
     Args:
         amplitude: Upper bound of the noise.
-        joint: Actuator indices to drive. Defaults to all.
+        actuators: Actuator indices to drive. Defaults to all.
         axis: ``qpos`` index to set directly, instead of actuators.
         delay: Seconds to wait before starting.
 
     """
-    return _signal("random", lambda _t: amplitude * _rng.random(), joint, axis, delay)
+    return _signal("random", lambda _t: amplitude * _rng.random(), actuators, axis, delay)

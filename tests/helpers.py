@@ -4,6 +4,7 @@ from typing import Self
 import numpy as np
 
 MODELS = Path(__file__).parent / "models"
+SCENES = Path(__file__).parent / "scenes"
 BOX_AND_LEG = MODELS / "box_and_leg.xml"
 DROPPED_BOX = """
 <mujoco>

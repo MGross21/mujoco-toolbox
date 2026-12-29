@@ -1,0 +1,336 @@
+"""End-to-end scenarios on the scenes in ``tests/scenes``, against real physics and rendering."""
+
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import imageio.v3 as iio
+import mujoco
+import numpy as np
+import pytest
+from helpers import DROPPED_BOX, MODELS, SCENES, FakeRenderer
+
+import mujoco_toolbox as mjtb
+
+PENDULUM, SLIDER, ARM, TOWER = (SCENES / f"{name}.xml" for name in ("pendulum", "slider", "arm", "tower"))
+FALLING = '<mujoco><worldbody><body name="ball" pos="0 0 100"><freejoint/><geom size=".1"/></body></worldbody></mujoco>'
+INTEGRATORS = [
+    mujoco.mjtIntegrator.mjINT_EULER,
+    mujoco.mjtIntegrator.mjINT_RK4,
+    mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
+]
+
+
+def continuation(sim: mjtb.Simulation, steps: int) -> np.ndarray:
+    """``qpos`` before each of the next ``steps`` steps of a copy of the live state."""
+    m, d = sim.model, mujoco.MjData(sim.model)
+    for field in ("qpos", "qvel", "act", "ctrl"):
+        setattr(d, field, getattr(sim.data, field))
+    out = []
+    for _ in range(steps):
+        out.append(d.qpos.copy())
+        mujoco.mj_step(m, d)
+    return np.array(out)
+
+
+def test_free_fall_matches_analytic_solution_on_every_planet() -> None:
+    gravity = np.array([-9.81, -3.71, -1.62])
+    sweep = mjtb.Simulation(FALLING, timestep=1e-3).sweep({"opt.gravity": [[0, 0, g] for g in gravity]}, 2)
+    for rec, g in zip(sweep, gravity, strict=True):
+        np.testing.assert_allclose(rec.body("ball", "xpos")[:, 2], 100 + g * rec.time**2 / 2, atol=0.02)
+        np.testing.assert_allclose(rec.data["qvel"][:, 2], g * rec.time, atol=1e-6)
+
+
+@pytest.mark.parametrize("integrator", INTEGRATORS, ids=lambda i: i.name)
+@pytest.mark.parametrize("scene", [PENDULUM, SLIDER, ARM, TOWER], ids=lambda p: p.stem)
+def test_run_sweep_and_mj_step_agree(scene: Path, integrator: mujoco.mjtIntegrator) -> None:
+    sim = mjtb.Simulation(scene)
+    sim.model.opt.integrator = integrator
+    ctrl = np.full(sim.model.nu, 0.3)
+    sim.initial_conditions["ctrl"] = ctrl
+    run = sim.run(1, capture_rate=1 / sim.timestep)
+    (copy,) = sim.sweep(
+        {"ctrl": ctrl[None]} if sim.model.nu else {"qvel": np.zeros((1, sim.model.nv))},
+        1,
+        capture_rate=1 / sim.timestep,
+    )
+    for field in mjtb.DEFAULT_CAPTURE:
+        np.testing.assert_allclose(run.data[field], copy.data[field], atol=1e-9, err_msg=field)
+    sim._reset()
+    np.testing.assert_allclose(run.data["qpos"], continuation(sim, len(run.time)), atol=1e-9)
+
+
+def test_pendulum_conserves_energy_under_rk4() -> None:
+    sim = mjtb.Simulation(PENDULUM)
+    sim.model.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
+    energy = sim.run(10, capture={"energy"}).data["energy"].sum(axis=1)
+    np.testing.assert_allclose(energy, energy[0], atol=1e-3)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        {"initial_conditions": {"qvel": [1.0]}},
+        {"initial_conditions": {"act": [1.0]}},
+        {"initial_conditions": {"ctrl": [1.0]}},
+        {"keyframe": "moving"},
+    ],
+    ids=["qvel", "act", "ctrl", "keyframe"],
+)
+def test_settled_model_stays_at_rest(start: dict) -> None:
+    sim = mjtb.Simulation(SLIDER, **start).settle()
+    rec = sim.run(1)
+    assert np.abs(rec.data["qvel"]).max() < 1e-2
+    (copy,) = sim.sweep({"opt.gravity": [[0, 0, -9.81]]}, 1)
+    np.testing.assert_allclose(copy.data["qpos"], rec.data["qpos"], atol=1e-9)
+
+
+def test_run_after_settle_continues_the_settled_state() -> None:
+    sim = mjtb.Simulation(TOWER).settle()
+    expected = continuation(sim, 250)
+    rec = sim.run(0.5, capture_rate=500)
+    np.testing.assert_allclose(rec.data["qpos"], expected, atol=1e-6)
+    heights = [rec.body(name, "xpos")[-1, 2] for name in ("bottom", "middle", "top")]
+    np.testing.assert_allclose(heights, [0.1, 0.3, 0.5], atol=5e-3)
+
+
+def test_arm_servos_from_keyframe_to_target() -> None:
+    def reach(_model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        data.ctrl[:] = [0.2, 0.4]
+
+    sim = mjtb.Simulation(ARM, keyframe="home", gravity=[0, 0, 0], controller=reach)
+    rec = sim.run(5)
+    np.testing.assert_allclose(rec.data["qpos"][0], [0.5, -1])
+    np.testing.assert_allclose(rec.data["qpos"][-1], [0.2, 0.4], atol=1e-2)
+    np.testing.assert_array_equal(rec.data["sensordata"][:, 0], rec.data["qpos"][:, 0])
+
+
+def test_signal_controllers_drive_only_their_actuators() -> None:
+    sim = mjtb.Simulation(ARM, controller=mjtb.sin(amplitude=0.5, frequency=2, actuators=[1], delay=0.25))
+    rec = sim.run(1)
+    expected = np.where(rec.time < 0.25, 0, 0.5 * np.sin(4 * np.pi * rec.time))
+    np.testing.assert_allclose(rec.data["ctrl"], np.column_stack([np.zeros_like(expected), expected]), atol=1e-9)
+
+
+def test_signal_controller_needs_actuators() -> None:
+    with pytest.raises(mjtb.SimulationError) as error:
+        mjtb.Simulation(PENDULUM, controller=mjtb.sin(delay=1)).run(0.1)
+    assert "no actuators" in str(error.value.__cause__)
+    rec = mjtb.Simulation(PENDULUM, controller=mjtb.step(amplitude=0.3, axis=0)).run(0.1)
+    assert rec.data["qpos"][-1, 0] == pytest.approx(0.3)
+
+
+def test_controller_failure_reports_time_and_leaves_simulation_usable() -> None:
+    def fail_late(_model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        if data.time > 0.05:
+            msg = "servo offline"
+            raise OSError(msg)
+
+    sim = mjtb.Simulation(ARM, controller=fail_late)
+    with pytest.raises(mjtb.SimulationError, match=r"t=0\.05") as error:
+        sim.run(1)
+    assert isinstance(error.value.__cause__, OSError)
+    sim.controller = None
+    assert len(sim.run(0.1).time) == 10
+
+
+@pytest.mark.parametrize(
+    ("timestep", "duration", "rate", "captures"),
+    [(0.002, 1, 100, 100), (0.002, 1, 300, 250), (0.01, 0.29, 100, 29), (0.1, 0.7, 10, 7), (0.002, 1, 1000, 500)],
+)
+def test_captures_are_evenly_spaced_near_the_rate(timestep: float, duration: float, rate: float, captures: int) -> None:
+    sim = mjtb.Simulation(FALLING, timestep=timestep)
+    rec = sim.run(duration, capture_rate=rate)
+    np.testing.assert_allclose(rec.time, np.arange(captures) * duration / captures, atol=1e-9)
+    (copy,) = sim.sweep({"opt.gravity": [sim.gravity]}, duration, capture_rate=rate)
+    np.testing.assert_allclose(copy.time, rec.time, atol=1e-9)
+
+
+def test_coarse_timestep_runs_with_defaults() -> None:
+    sim = mjtb.Simulation(FALLING, timestep=0.02)
+    assert len(sim.run(1).time) == 50
+    assert len(sim.sweep({"opt.gravity": [[0, 0, -1]]}, 1)[0].time) == 50
+
+
+@pytest.mark.parametrize(("timestep", "fps"), [(0.002, 30), (0.01, 60), (0.05, 30)])
+def test_playback_lasts_as_long_as_the_run(monkeypatch: pytest.MonkeyPatch, timestep: float, fps: float) -> None:
+    monkeypatch.setattr(mujoco, "Renderer", FakeRenderer)
+    rec = mjtb.Simulation(FALLING, timestep=timestep).run(2, render=True, fps=fps, resolution=(8, 6))
+    assert rec.frames is not None
+    assert len(rec.frames) / rec.fps == pytest.approx(2, abs=1 / rec.fps)
+
+
+def test_sweep_accepts_one_value_per_copy() -> None:
+    copies = mjtb.Simulation(SLIDER).sweep({"ctrl": [0, 0.5, 1]}, 5)
+    np.testing.assert_allclose([c.data["qpos"][-1, 0] for c in copies], [0, 0.25, 0.5], atol=1e-3)
+
+
+def test_sweep_rejects_rows_that_would_broadcast() -> None:
+    sim = mjtb.Simulation(FALLING)
+    with pytest.raises(ValueError, match=r"\(6,6\)"):
+        sim.sweep({"qvel": np.arange(6)})
+
+
+def test_sweep_rejects_timestep() -> None:
+    with pytest.raises(ValueError, match="timestep"):
+        mjtb.Simulation(FALLING).sweep({"opt.timestep": [0.001, 0.002]})
+
+
+def test_sweep_mass_changes_response() -> None:
+    sim = mjtb.Simulation(SLIDER, initial_conditions={"qvel": [1.0]})
+    light, heavy = sim.sweep({"body_mass": [[0, 1], [0, 10]]}, 1)
+    assert heavy.data["qpos"].max() > 2 * light.data["qpos"].max()
+
+
+@pytest.mark.parametrize("name", ["run.npz", "run", "run.v1"])
+def test_every_field_round_trips_through_npz(name: str, tmp_path: Path) -> None:
+    rec = mjtb.Simulation(PENDULUM).run(0.5, capture="all")
+    fixed = {k for k, v in rec.data.items() if isinstance(v, np.ndarray)}
+    with np.load(rec.save_data(tmp_path / name)) as loaded:
+        assert set(loaded.files) == fixed | {"time"}
+        np.testing.assert_array_equal(loaded["time"], rec.time)
+        np.testing.assert_array_equal(loaded["qpos"], rec.data["qpos"])
+
+
+def test_time_can_be_captured_by_run_and_sweep() -> None:
+    sim = mjtb.Simulation(PENDULUM)
+    for rec in (sim.run(0.1, capture="time"), *sim.sweep({"qvel": [[0.0]]}, 0.1, capture="time")):
+        np.testing.assert_array_equal(rec.data["time"], rec.time)
+
+
+@pytest.mark.parametrize("kwargs", [{"duration": 0}, {"duration": 0.1, "record_when": lambda _d: False}])
+def test_empty_recording_keeps_field_shapes(kwargs: dict) -> None:
+    rec = mjtb.Simulation(ARM).run(**kwargs)
+    assert rec.data["qpos"].shape == (0, 2)
+    assert rec.body("fore", "xpos").shape == (0, 3)
+
+
+def test_recordings_can_be_compared() -> None:
+    sim = mjtb.Simulation(PENDULUM)
+    first, second = sim.run(0.1), sim.run(0.1)
+    assert first != second
+    assert first in [second, first]
+
+
+def test_fragments_may_refer_to_earlier_sources() -> None:
+    sim = mjtb.Simulation(
+        PENDULUM,
+        '<actuator><motor name="motor" joint="hinge"/></actuator>',
+        '<sensor><jointpos joint="hinge"/></sensor>',
+        '<worldbody><geom name="ground" type="plane" size="1 1 .1" material="grid"/></worldbody>',
+        mjtb.WORLD_ASSETS,
+        controller=mjtb.step(amplitude=5),
+    )
+    rec = sim.run(0.5)
+    assert rec.data["ctrl"].shape[1] == rec.data["sensordata"].shape[1] == 1
+    assert not np.allclose(rec.data["qpos"], mjtb.Simulation(PENDULUM).run(0.5).data["qpos"])
+
+
+def test_robot_keeps_its_dynamics_inside_a_scene() -> None:
+    alone = mjtb.Simulation(ARM, controller=mjtb.step(amplitude=0.5)).run(1)
+    scene = mjtb.Simulation(ARM, TOWER, mjtb.glovebox(), controller=mjtb.step(amplitude=0.5)).run(1)
+    np.testing.assert_allclose(scene.data["qpos"][:, :2], alone.data["qpos"], atol=1e-6)
+
+
+def test_meshes_resolve_next_to_their_own_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    robot = tmp_path / "robot"
+    (robot / "assets").mkdir(parents=True)
+    shutil.copy(MODELS / "ur5" / "meshes" / "collision" / "base.stl", robot / "assets")
+    (robot / "robot.xml").write_text(
+        '<mujoco><compiler meshdir="assets"/><asset><mesh name="base" file="base.stl"/></asset>'
+        '<worldbody><body name="robot"><geom type="mesh" mesh="base"/></body></worldbody></mujoco>'
+    )
+    monkeypatch.chdir(tmp_path)
+    assert mjtb.Simulation(TOWER, "robot/robot.xml").model.nmesh == 1
+
+
+def test_saved_xml_reproduces_the_run(tmp_path: Path) -> None:
+    sim = mjtb.Simulation(ARM, TOWER)
+    path = tmp_path / "merged.xml"
+    path.write_text(sim.xml)
+    np.testing.assert_allclose(mjtb.Simulation(path).run(1).data["qpos"], sim.run(1).data["qpos"], atol=1e-6)
+
+
+def redness(frame: np.ndarray) -> int:
+    pixels = frame.astype(int)
+    return int((pixels[..., 0] > pixels[..., 1:].sum(axis=-1)).sum())
+
+
+@pytest.mark.render
+def test_settle_render_clip_save_pipeline(tmp_path: Path) -> None:
+    rec = mjtb.Simulation(TOWER).settle().run(2, render=True, fps=10, camera="front")
+    assert rec.frames is not None
+    assert rec.frames.shape == (20, 64, 96, 3)
+    assert redness(rec.frame_at(1)) > 50
+    clip = rec.clip(0.5, 1.45)
+    video = iio.imread(clip.save(tmp_path / "clip.mp4"))
+    assert len(video) == len(clip.frames) == 10
+
+
+@pytest.mark.render
+def test_camera_selects_the_view() -> None:
+    sim = mjtb.Simulation(TOWER)
+    front, away = (sim.run(0.1, render=True, camera=name).frame_at(0) for name in ("front", "away"))
+    assert redness(front) > 50
+    assert redness(away) == 0
+
+
+@pytest.mark.render
+def test_resolution_applies_to_one_run_only() -> None:
+    sim = mjtb.Simulation(TOWER)
+    large = sim.run(0.1, render=True, resolution=(320, 240))
+    default = sim.run(0.1, render=True)
+    assert large.frames is not None
+    assert default.frames is not None
+    assert large.frames.shape[1:3] == (240, 320)
+    assert default.frames.shape[1:3] == (64, 96)
+
+
+@pytest.mark.render
+def test_record_when_keeps_only_the_impact() -> None:
+    rec = mjtb.Simulation(DROPPED_BOX).run(1, render=True, resolution=(32, 24), record_when=lambda d: d.ncon > 0)
+    assert rec.frame_times is not None
+    assert rec.time[0] == pytest.approx(np.sqrt(2 * 0.4 / 9.81), abs=0.02)
+    assert rec.frame_times[0] >= rec.time[0] - 0.01
+
+
+@pytest.mark.window
+def test_digital_twin_in_a_real_window() -> None:
+    sim = mjtb.Simulation(ARM, gravity=[0, 0, 0], initial_conditions={"ctrl": [0.4, -0.6]})
+    with sim.launch(show_menu=False) as viewer:
+        deadline = time.perf_counter() + 20
+        while sim.data.time < 0.1:
+            viewer.wait(0) if not viewer.running else time.sleep(0.01)
+            assert time.perf_counter() < deadline
+        viewer.set(qpos=[0.4, -0.6], qvel=[0, 0])
+        with viewer.lock:
+            np.testing.assert_allclose(sim.data.qpos, [0.4, -0.6], atol=1e-3)
+        viewer.close()
+    assert len(sim.run(0.1).time) == 10
+
+
+def test_studio_serves_the_browser_viewer() -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    code = f"import mujoco_toolbox as mjtb; mjtb.Simulation({str(TOWER)!r}).studio(web=True, port={port})"
+    server = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        for _ in range(60):
+            assert server.poll() is None
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as page:
+                    assert page.status == 200
+                    return
+            except OSError:
+                time.sleep(0.5)
+        pytest.fail("Studio never answered.")
+    finally:
+        server.kill()
+        server.wait()

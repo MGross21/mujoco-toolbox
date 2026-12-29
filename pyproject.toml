@@ -86,9 +86,12 @@ default-groups = ["dev"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-addopts = "--import-mode=importlib"
+addopts = "--import-mode=importlib -m 'not window'"
 pythonpath = ["tests"]
-markers = ["render: needs an OpenGL backend for offscreen rendering"]
+markers = [
+    "render: needs an OpenGL backend for offscreen rendering",
+    "window: opens a real viewer window; deselected unless -m is given",
+]
 
 [tool.ruff]
 line-length = 120

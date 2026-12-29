@@ -134,6 +134,13 @@ Each one builds a controller from its settings:
 mjtb.Simulation("path/to/xml", controller=mjtb.sin(amplitude=0.5, frequency=2)).run()
 ```
 
+Signals drive every actuator unless you pick some with `actuators=[0, 2]`. A model without actuators, such as a plain URDF, needs some added first:
+
+```python
+motor = '<actuator><motor joint="elbow"/></actuator>'
+mjtb.Simulation("path/to/urdf", motor, controller=mjtb.sin()).run()
+```
+
 ### Custom
 
 Any function taking `(model, data)` works; it is called once per step.
@@ -162,7 +169,7 @@ See the [`MjData` field reference](https://mujoco.readthedocs.io/en/stable/APIre
 
 ## Settling Before a Run
 
-`settle()` simulates until the model comes to rest and starts every later run from that pose.
+`settle()` simulates until the model comes to rest and starts every later run from that state.
 
 ```python
 mjtb.Simulation("path/to/xml").settle().run(render=True).save()
@@ -178,7 +185,7 @@ rec = mjtb.Simulation("path/to/xml").run(render=True, record_when=lambda d: d.qp
 
 ## Parameter Sweeps
 
-`sweep()` runs one copy per row on MuJoCo's batch thread pool and returns one `Recording` per copy. Keys are `MjData` state fields or `MjModel` fields (`opt.<name>` for options).
+`sweep()` runs one copy per row on MuJoCo's batch thread pool and returns one `Recording` per copy. Keys are `MjData` state fields or `MjModel` fields (`opt.<name>` for options, except `opt.timestep`).
 
 ```python
 earth, moon = mjtb.Simulation("path/to/xml").sweep({"opt.gravity": [[0, 0, -9.81], [0, 0, -1.62]]}, duration=2)

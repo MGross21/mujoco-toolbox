@@ -7,6 +7,8 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Self
 
+import mujoco
+
 from .errors import SimulationError
 
 if TYPE_CHECKING:
@@ -15,6 +17,15 @@ if TYPE_CHECKING:
     from .sim import Simulation
 
 _FRAME_SECONDS = 1 / 60
+
+
+def finish_step(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    """Complete a step begun by ``mj_step1``."""
+    # mj_step2 does not support RK4.
+    if model.opt.integrator == mujoco.mjtIntegrator.mjINT_RK4:
+        mujoco.mj_step(model, data)
+    else:
+        mujoco.mj_step2(model, data)
 
 
 class Viewer:
@@ -55,14 +66,17 @@ class Viewer:
             with mujoco.viewer.launch_passive(
                 m, d, show_left_ui=show_menu, show_right_ui=show_menu, key_callback=key_callback
             ) as window:
+                owed_steps = 0.0
                 while window.is_running() and not self._closing.is_set():
                     tick = time.perf_counter()
+                    owed_steps += _FRAME_SECONDS / m.opt.timestep
                     with self.lock, window.lock():
-                        for _ in range(max(1, round(_FRAME_SECONDS / m.opt.timestep))):
+                        while owed_steps >= 1:
                             mujoco.mj_step1(m, d)
                             if self.sim.controller is not None:
                                 self.sim.controller(m, d)
-                            mujoco.mj_step2(m, d)
+                            finish_step(m, d)
+                            owed_steps -= 1
                     window.sync()
                     time.sleep(max(0.0, _FRAME_SECONDS - (time.perf_counter() - tick)))
         except Exception as e:
