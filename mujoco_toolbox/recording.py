@@ -7,6 +7,7 @@ import sys
 import tempfile
 import warnings
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
@@ -20,6 +21,13 @@ if TYPE_CHECKING:
 
     import mujoco
     from IPython.display import Video
+
+_H264: dict[str, Any] = {"macro_block_size": 2, "output_params": ["-preset", "veryfast"]}
+_VP9: dict[str, Any] = {
+    "codec": "libvpx-vp9",
+    "macro_block_size": 2,
+    "output_params": ["-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1"],
+}
 
 # MjData fields indexed by body id along their first axis.
 _BODY_FIELDS = frozenset(
@@ -132,14 +140,19 @@ class Recording:
         """
         frames, _ = self._rendered()
         import imageio.v3 as iio  # noqa: PLC0415
+        from PIL import Image  # noqa: PLC0415
 
         fps = self.fps if len(frames) > 1 else 1
         suffix = Path(path).suffix.lower()
-        options: dict[str, Any] = {"duration": 1000 / fps} if suffix == ".gif" else {"fps": fps}
-        if suffix == ".webm":
-            options["codec"] = "libvpx-vp9"
         try:
-            iio.imwrite(Path(path), frames, **options)
+            if suffix == ".gif":
+                with ThreadPoolExecutor() as pool:
+                    first, *rest = pool.map(
+                        lambda frame: Image.fromarray(frame).convert("P", palette=Image.Palette.ADAPTIVE), frames
+                    )
+                first.save(path, save_all=True, append_images=rest, duration=1000 / fps)
+            else:
+                iio.imwrite(Path(path), frames, fps=fps, **(_VP9 if suffix == ".webm" else _H264))
         except Exception as e:
             msg = f"Could not write {path}."
             raise SimulationError(msg) from e
@@ -160,7 +173,7 @@ class Recording:
             import imageio.v3 as iio  # noqa: PLC0415
             from IPython.display import Video  # noqa: PLC0415
 
-            data = iio.imwrite("<bytes>", frames, extension=".mp4", fps=self.fps)
+            data = iio.imwrite("<bytes>", frames, extension=".mp4", fps=self.fps, **_H264)
             return Video(data=data, embed=True, mimetype="video/mp4", html_attributes="controls autoplay loop")
         path = self.save(Path(tempfile.mkdtemp(prefix="mujoco-toolbox-")) / "recording.mp4")
         webbrowser.open(Path(path).as_uri())

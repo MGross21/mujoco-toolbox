@@ -28,6 +28,7 @@ dependencies = [
     "imageio[ffmpeg]>=2.28",
     "mujoco>=4.0.1",
     "numpy>=1.25",
+    "pillow>=9.1",
     "tqdm>=4.65",
 ]
 
