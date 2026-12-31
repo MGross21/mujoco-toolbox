@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mujoco-toolbox"
-version = "0.9.0"
+version = "0.9.1"
 requires-python = ">=3.11"
 description = "A Modern Simulation Wrapper for Google DeepMind's MuJoCo"
 readme = "README.md"
@@ -35,7 +35,7 @@ dependencies = [
 homepage = "https://github.com/MGross21/mujoco-toolbox"
 repository = "https://github.com/MGross21/mujoco-toolbox"
 documentation = "https://mgross21.github.io/mujoco-toolbox/"
-changelog = "https://github.com/MGross21/mujoco-toolbox/blob/main/CHANGELOG.md"
+changelog = "https://github.com/MGross21/mujoco-toolbox/releases"
 "Bug Tracker" = "https://github.com/MGross21/mujoco-toolbox/issues"
 
 [dependency-groups]
@@ -77,7 +77,6 @@ include = [
     "/tests",
     "/README.md",
     "/LICENSE",
-    "/CHANGELOG.md",
 ]
 
 [tool.uv]
