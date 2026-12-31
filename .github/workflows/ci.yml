@@ -3,64 +3,45 @@ name: build
 on:
   push:
     branches: [main]
-    paths: ['**.py', 'pyproject.toml', 'uv.lock', '.github/workflows/**', 'tests/**']
+    paths: ['**.py', 'pyproject.toml', 'uv.lock', '.github/workflows/ci.yml', 'tests/**']
   pull_request:
     branches: [main]
-    paths: ['**.py', 'pyproject.toml', 'uv.lock', '.github/workflows/**', 'tests/**']
+    paths: ['**.py', 'pyproject.toml', 'uv.lock', '.github/workflows/ci.yml', 'tests/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   UV_FROZEN: "1"
+  UV_NO_DEFAULT_GROUPS: "1"
 
 jobs:
   lint:
     name: Lint and Format
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
-          enable-cache: true
-          cache-dependency-glob: uv.lock
+          enable-cache: false
 
       - name: Install project and lint toolchain
-        run: uv sync --no-default-groups --group lint
+        run: uv sync --group lint
 
-      - name: Ruff
-        continue-on-error: true
-        run: |
-          uv run --no-sync ruff check . --fix
-          uv run --no-sync ruff format .
+      - name: Ruff Check
+        run: uv run --no-sync ruff check --output-format=github .
 
-      - name: Commit Fixes if Needed
-        if: github.event_name == 'pull_request'
-        run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-
-          git fetch origin
-          git checkout "${{ github.head_ref }}"
-
-          git add .
-
-          if git diff --staged --quiet; then
-            echo "No changes to commit."
-          else
-            git commit -m "chore: auto-fix code quality issues [skip ci]"
-
-            # Rebase to avoid merge conflicts
-            git pull --rebase origin "${{ github.head_ref }}"
-
-            git push "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" HEAD:"${{ github.head_ref }}"
-          fi
+      - name: Ruff Format
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync ruff format --check .
 
       - name: Generate MuJoCo stubs
         run: uv run --no-sync python scripts/generate_stubs.py
@@ -71,7 +52,7 @@ jobs:
   test:
     name: Test Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
@@ -83,33 +64,18 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
-          enable-cache: true
-          cache-dependency-glob: uv.lock
+          enable-cache: false
           python-version: ${{ matrix.python-version }}
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libgl1 \
-            xvfb \
-            libglew-dev \
-            patchelf \
-            ffmpeg \
-            libxcursor1 \
-            libxi6 \
-            libxinerama1 \
-            libxkbcommon0 \
-            libxrandr2
 
       - name: Install project and test dependencies
         run: uv sync --group test
 
       - name: Run Tests
-        run: xvfb-run -a uv run pytest tests/ -m "" --cov=mujoco_toolbox --cov-report=xml --maxfail=3 -v
+        run: xvfb-run -a uv run --no-sync pytest tests/ -m "" --maxfail=3 -v ${{ matrix.python-version == '3.14' && '--cov=mujoco_toolbox --cov-report=xml' || '' }}
 
       # Uncomment below if using codecov
       # - name: Upload Coverage Report
+      #   if: matrix.python-version == '3.14'
       #   uses: codecov/codecov-action@v7
       #   with:
       #     fail_ci_if_error: true

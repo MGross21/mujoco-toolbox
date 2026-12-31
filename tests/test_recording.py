@@ -10,10 +10,11 @@ from helpers import BOX_AND_LEG, DROPPED_BOX, FakeRenderer
 import mujoco_toolbox as mjtb
 
 
-@pytest.fixture
-def rec(monkeypatch: pytest.MonkeyPatch) -> mjtb.Recording:
-    monkeypatch.setattr(mujoco, "Renderer", FakeRenderer)
-    return mjtb.Simulation(BOX_AND_LEG).run(1, capture_rate=10, render=True, fps=10, resolution=(8, 6))
+@pytest.fixture(scope="module")
+def rec() -> mjtb.Recording:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mujoco, "Renderer", FakeRenderer)
+        return mjtb.Simulation(BOX_AND_LEG).run(1, capture_rate=10, render=True, fps=10, resolution=(8, 6))
 
 
 def test_frames_and_times(rec: mjtb.Recording) -> None:

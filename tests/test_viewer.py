@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 import queue
-import time
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
@@ -14,9 +13,30 @@ from helpers import BOX_AND_LEG as MODEL
 from helpers import SCENES
 
 import mujoco_toolbox as mjtb
+import mujoco_toolbox.viewer
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+class FakeClock:
+    """Stands in for ``time``; only ``sleep`` moves it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def perf_counter(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    clock = FakeClock()
+    monkeypatch.setattr(mujoco_toolbox.viewer, "time", clock)
+    return clock
 
 
 class FakeViewer:
@@ -52,22 +72,25 @@ def patch_viewer(monkeypatch: pytest.MonkeyPatch, frames: float = math.inf) -> q
     return opened
 
 
-def test_launch_runs_controller_in_real_time(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_launch_runs_controller_in_real_time(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> None:
     opened = patch_viewer(monkeypatch, frames=10)
     calls = []
-    sim = mjtb.Simulation(MODEL, controller=lambda _m, d: calls.append(d.time))
 
-    start = time.perf_counter()
+    def slow_controller(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        calls.append(data.time)
+        clock.sleep(model.opt.timestep / 2)
+
+    sim = mjtb.Simulation(MODEL, controller=slow_controller)
     sim.launch().wait(timeout=5)
-    elapsed = time.perf_counter() - start
 
     assert opened.get().syncs == 10
-    assert elapsed == pytest.approx(10 / 60, rel=0.3)
+    assert clock.now == pytest.approx(10 / 60)
     assert sim.data.time == pytest.approx(10 / 60, rel=0.05)
     assert len(calls) == round(sim.data.time / sim.timestep)
 
 
 @pytest.mark.parametrize("timestep", [0.002, 0.01, 0.05])
+@pytest.mark.usefixtures("clock")
 def test_simulated_time_tracks_displayed_frames(monkeypatch: pytest.MonkeyPatch, timestep: float) -> None:
     patch_viewer(monkeypatch, frames=30)
     sim = mjtb.Simulation(MODEL, timestep=timestep)
@@ -75,6 +98,7 @@ def test_simulated_time_tracks_displayed_frames(monkeypatch: pytest.MonkeyPatch,
     assert sim.data.time == pytest.approx(30 / 60, abs=timestep)
 
 
+@pytest.mark.usefixtures("clock")
 def test_viewer_honors_rk4(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_viewer(monkeypatch, frames=60)
     sim = mjtb.Simulation(SCENES / "pendulum.xml")
