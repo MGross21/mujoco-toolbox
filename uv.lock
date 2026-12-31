@@ -2210,11 +2210,11 @@ wheels = [
 
 [[package]]
 name = "pybind11-stubgen"
-version = "3.0.0"
+version = "3.1.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/57/0a/c53a6d5300a2f9b7a11901a581e73bf81e00cce3053ce28b9b26e5cdd095/pybind11_stubgen-3.0.0.tar.gz", hash = "sha256:b0a908ae99204e201a5148c17dc3cb789021a339ab9dc1d0517a23a87490204c", size = 33753, upload-time = "2026-09-25T04:26:05.424Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/5a/3467eff8820f17627a61b6551336f2f27f0e06d145a84f41ebb74ba5441b/pybind11_stubgen-3.1.0.tar.gz", hash = "sha256:c709a0f293284e6d259733bf500672c7e8713ad8f8fc955ae7669f1d81eda537", size = 38138, upload-time = "2026-12-28T04:14:33.517Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ba/3b/16552e13615e8ee120338b2121642d5f0eeee7736e98f95c842d3cc83191/pybind11_stubgen-3.0.0-py3-none-any.whl", hash = "sha256:859b7b7dbd31d00f722f19152216b5506e8a5d3fdf586944de0cade80f972298", size = 39719, upload-time = "2026-09-25T04:26:03.926Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/12/f09a8676d44aef3d27fdc1dac3d9d8464ac0ba6499a838e8182fd3c5be9a/pybind11_stubgen-3.1.0-py3-none-any.whl", hash = "sha256:8ed4450f4bd81e17de7584cea591e4f9f55cc956801f87f32782fc952ea996d4", size = 37550, upload-time = "2026-12-28T04:14:32.263Z" },
 ]
 
 [[package]]
@@ -2810,11 +2810,11 @@ wheels = [
 
 [[package]]
 name = "types-tqdm"
-version = "4.70.0.20261226"
+version = "4.70.0.20261227"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/2c/9b/a5335d8903b773a0699bb03e3811e27157ada38d33fb2be3f9abec6ca5ba/types_tqdm-4.70.0.20261226.tar.gz", hash = "sha256:34a1cdf515b73c2f175cbf179d7d6fc6b0427003a7b18f52ca3d28dfce303005", size = 20625, upload-time = "2026-12-26T07:56:30.331Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2a/c9/e95eb7cae4293b15c018e6c80b7c26776661e13ae45386aa838b0b79d76a/types_tqdm-4.70.0.20261227.tar.gz", hash = "sha256:7b942ae7243f1280ed110c7ab9db302cd6660f218816c48728ad9ef7a2b0b230", size = 20743, upload-time = "2026-12-27T07:55:58.277Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/02/53599eeec3c12dc930e0ef26a98988a72bb1bd580263ad4788f015c64994/types_tqdm-4.70.0.20261226-py3-none-any.whl", hash = "sha256:f9322cacfff1180a02d2c0d47aaa835c08b7e3b0336b4f1c3305d6a9d3513d33", size = 25880, upload-time = "2026-12-26T07:56:29.611Z" },
+    { url = "https://files.pythonhosted.org/packages/95/45/2f78b9df54429f2a6681f4cf895363f9d7a53aac9bc3a1fcb4137a9843dd/types_tqdm-4.70.0.20261227-py3-none-any.whl", hash = "sha256:a34c87f59622dd09c338066eb0fd273f9134fc7293637145a3eee4b2cdc951ef", size = 25786, upload-time = "2026-12-27T07:55:57.495Z" },
 ]
 
 [[package]]
