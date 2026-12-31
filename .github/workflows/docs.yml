@@ -2,23 +2,31 @@ name: docs
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths: &paths ['docs/**', 'assets/images/**', 'mujoco_toolbox/**', 'pyproject.toml', 'uv.lock', '.github/workflows/docs.yml']
   pull_request:
-    branches:
-      - main
+    branches: [main]
+    paths: *paths
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   UV_FROZEN: "1"
+  UV_NO_DEFAULT_GROUPS: "1"
 
 jobs:
   docs:
     name: Build and Deploy Docs
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout Repository
@@ -27,25 +35,14 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
-          enable-cache: true
-          cache-dependency-glob: uv.lock
+          enable-cache: false
           python-version: "3.12"
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libosmesa6-dev ffmpeg
-
-      - name: Set MuJoCo environment variables
-        run: |
-          echo "MUJOCO_GL=osmesa" >> $GITHUB_ENV
-          echo "PYOPENGL_PLATFORM=osmesa" >> $GITHUB_ENV
 
       - name: Install docs dependencies
         run: uv sync --group docs
 
       - name: Build Documentation
-        run: uv run make -C docs clean html SPHINXOPTS="-W --keep-going"
+        run: uv run --no-sync make -C docs clean html SPHINXOPTS="-W --keep-going"
 
       - name: Deploy to GitHub Pages
         if: github.ref == 'refs/heads/main'
