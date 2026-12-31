@@ -1,6 +1,7 @@
 import sys
 import webbrowser
 from pathlib import Path
+from urllib.request import url2pathname
 
 import mujoco
 import numpy as np
@@ -87,7 +88,7 @@ def test_show_opens_player(rec: mjtb.Recording, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.delitem(sys.modules, "ipykernel", raising=False)
     monkeypatch.setattr(webbrowser, "open", opened.append)
     assert rec.show() is None
-    assert Path(opened[0].removeprefix("file://")).stat().st_size > 0
+    assert Path(url2pathname(opened[0].removeprefix("file:"))).stat().st_size > 0
 
 
 def test_renderer_budget_covers_model(monkeypatch: pytest.MonkeyPatch) -> None:
