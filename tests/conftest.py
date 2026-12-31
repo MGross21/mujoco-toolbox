@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from functools import cache
@@ -9,7 +10,9 @@ PROBE = "import mujoco; mujoco.Renderer(mujoco.MjModel.from_xml_string('<mujoco/
 
 @cache
 def can_render() -> bool:
-    # A missing GL backend aborts the interpreter.
+    # A missing GL backend aborts the interpreter; CI must fail on it, not skip.
+    if "CI" in os.environ:
+        return True
     return subprocess.run([sys.executable, "-c", PROBE], capture_output=True, check=False).returncode == 0  # noqa: S603
 
 
