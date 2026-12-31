@@ -1,19 +1,21 @@
 import sys
 import webbrowser
 from pathlib import Path
+from urllib.request import url2pathname
 
 import mujoco
 import numpy as np
 import pytest
-from helpers import BOX_AND_LEG, DROPPED_BOX, FakeRenderer
+from helpers import BOX_AND_LEG, DROPPED_BOX, fake_rendering
 
 import mujoco_toolbox as mjtb
+from mujoco_toolbox._rendering import MUJOCO_DEFAULT_MAX_GEOM
 
 
 @pytest.fixture(scope="module")
 def rec() -> mjtb.Recording:
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(mujoco, "Renderer", FakeRenderer)
+        fake_rendering(patch)
         return mjtb.Simulation(BOX_AND_LEG).run(1, capture_rate=10, render=True, fps=10, resolution=(8, 6))
 
 
@@ -86,12 +88,14 @@ def test_show_opens_player(rec: mjtb.Recording, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.delitem(sys.modules, "ipykernel", raising=False)
     monkeypatch.setattr(webbrowser, "open", opened.append)
     assert rec.show() is None
-    assert Path(opened[0].removeprefix("file://")).stat().st_size > 0
+    assert Path(url2pathname(opened[0].removeprefix("file:"))).stat().st_size > 0
 
 
 def test_renderer_budget_covers_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    budgets: list[int] = []
-    monkeypatch.setattr(mujoco, "Renderer", lambda *a, **kw: budgets.append(kw["max_geom"]) or FakeRenderer(*a, **kw))
+    fake_rendering(monkeypatch)
+    budgets: set[int] = set()
+    scene = mujoco.MjvScene
+    monkeypatch.setattr(mujoco, "MjvScene", lambda model, maxgeom: budgets.add(maxgeom) or scene(model, maxgeom))
     sim = mjtb.Simulation(BOX_AND_LEG)
     sim.run(0.1, render=True, resolution=(8, 6))
-    assert budgets == [sim.model.ngeom + mjtb.sim._MUJOCO_DEFAULT_MAX_GEOM]
+    assert budgets == {sim.model.ngeom + MUJOCO_DEFAULT_MAX_GEOM}

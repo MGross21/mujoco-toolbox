@@ -1,0 +1,19 @@
+Library,Scenario,Seconds
+MuJoCo,"Humanoid, 60 s, no video",0.3638
+MuJoCo Toolbox v0.9.1,"Humanoid, 60 s, no video",0.4622
+MuJoCo,"Box and leg, 10 s, no video",0.7520
+MuJoCo Toolbox v0.9.1,"Box and leg, 10 s, no video",1.1017
+MuJoCo,"Humanoid, 10 s, 640x480",0.4920
+MuJoCo Toolbox v0.9.1,"Humanoid, 10 s, 640x480",0.4925
+MuJoCo,"Humanoid, 10 s, 1920x1080",1.2206
+MuJoCo Toolbox v0.9.1,"Humanoid, 10 s, 1920x1080",1.3087
+MuJoCo,"Box and leg, 10 s, 640x480",1.0419
+MuJoCo Toolbox v0.9.1,"Box and leg, 10 s, 640x480",1.4091
+MuJoCo,"Box and leg, 10 s, 1920x1080",1.7051
+MuJoCo Toolbox v0.9.1,"Box and leg, 10 s, 1920x1080",2.1843
+This PR,"Humanoid, 60 s, no video",0.3143
+This PR,"Box and leg, 10 s, no video",0.6897
+This PR,"Humanoid, 10 s, 640x480",0.3921
+This PR,"Humanoid, 10 s, 1920x1080",0.7876
+This PR,"Box and leg, 10 s, 640x480",0.7977
+This PR,"Box and leg, 10 s, 1920x1080",0.8725

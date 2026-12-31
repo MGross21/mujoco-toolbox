@@ -1,7 +1,10 @@
+from contextlib import nullcontext
+from itertools import count
 from pathlib import Path
-from typing import Self
 
+import mujoco
 import numpy as np
+import pytest
 
 MODELS = Path(__file__).parent / "models"
 SCENES = Path(__file__).parent / "scenes"
@@ -16,24 +19,28 @@ DROPPED_BOX = """
 """
 
 
-class FakeRenderer:
-    """Stands in for ``mujoco.Renderer``; each frame is filled with its index."""
+class FakeGL:
+    """Stands in for ``mujoco.GLContext`` and ``mujoco.MjrContext``."""
 
-    def __init__(self, _model: object, height: int, width: int, max_geom: int) -> None:
-        self.shape = (height, width, 3)
-        self.max_geom = max_geom
-        self.count = 0
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *_: object) -> None:
+    def __init__(self, *_: object) -> None:
         pass
 
-    def update_scene(self, _data: object, _camera: object) -> None:
+    def as_current(self) -> nullcontext[None]:
+        return nullcontext()
+
+    def free(self) -> None:
         pass
 
-    def render(self, *, out: np.ndarray) -> np.ndarray:
-        out[...] = self.count % 256
-        self.count += 1
-        return out
+
+def fake_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fill each rendered frame with its index instead of using OpenGL."""
+    indices = count()
+
+    def read_pixels(rgb: np.ndarray, *_: object) -> None:
+        rgb[...] = next(indices) % 256
+
+    monkeypatch.setattr("mujoco_toolbox._rendering.gl_context_type", lambda: FakeGL)
+    monkeypatch.setattr(mujoco, "MjrContext", FakeGL)
+    monkeypatch.setattr(mujoco, "mjr_setBuffer", lambda *_: None)
+    monkeypatch.setattr(mujoco, "mjr_render", lambda *_: None)
+    monkeypatch.setattr(mujoco, "mjr_readPixels", read_pixels)

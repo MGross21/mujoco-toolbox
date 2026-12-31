@@ -11,13 +11,13 @@ pytestmark = pytest.mark.render
 
 @pytest.fixture(scope="module")
 def humanoid() -> mjtb.Recording:
-    return mjtb.Simulation(MODELS / "humanoid.xml").run(1, render=True, fps=5, resolution=(320, 240))
+    return mjtb.Simulation(MODELS / "humanoid.xml").run(1, render=True, fps=5, resolution=(320, 250))
 
 
 # https://github.com/MGross21/mujoco-toolbox/issues/60
 @pytest.mark.parametrize("suffix", ["mp4", "gif", "avi", "webm", "mov"])
 def test_save_every_format(humanoid: mjtb.Recording, suffix: str, tmp_path: Path) -> None:
-    assert len(iio.imread(humanoid.save(tmp_path / f"render.{suffix}"))) == len(humanoid.frames)
+    assert iio.imread(humanoid.save(tmp_path / f"render.{suffix}")).shape[:3] == humanoid.frames.shape[:3]
 
 
 def test_resolution_defaults_to_model() -> None:

@@ -7,13 +7,14 @@ import sys
 import time
 import urllib.request
 from contextlib import suppress
+from itertools import count
 from pathlib import Path
 
 import imageio.v3 as iio
 import mujoco
 import numpy as np
 import pytest
-from helpers import DROPPED_BOX, MODELS, SCENES, FakeRenderer
+from helpers import DROPPED_BOX, MODELS, SCENES, fake_rendering
 
 import mujoco_toolbox as mjtb
 
@@ -141,9 +142,52 @@ def test_renderer_failure_raises_simulation_error(monkeypatch: pytest.MonkeyPatc
         msg = "no display"
         raise RuntimeError(msg)
 
-    monkeypatch.setattr(mujoco, "Renderer", no_display)
+    monkeypatch.setattr("mujoco_toolbox._rendering.gl_context_type", lambda: no_display)
     with pytest.raises(mjtb.SimulationError, match="no display"):
         mjtb.Simulation(ARM).run(0.1, render=True)
+
+
+def test_rendering_error_keeps_the_frames_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_rendering(monkeypatch)
+    frames = count()
+
+    def lose_context(*_: object) -> None:
+        if next(frames) == 5:
+            msg = "context lost"
+            raise RuntimeError(msg)
+
+    monkeypatch.setattr(mujoco, "mjr_render", lose_context)
+    with pytest.raises(mjtb.SimulationError, match="context lost") as error:
+        mjtb.Simulation(FALLING).run(1, render=True, fps=50, resolution=(8, 6))
+    rec = error.value.recording
+    assert rec is not None
+    np.testing.assert_allclose(rec.frame_times[:5], np.arange(5) / 50, atol=1e-9)
+    assert len(rec.frames) == len(rec.frame_times)
+
+
+def test_interrupted_run_keeps_every_submitted_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_rendering(monkeypatch)
+
+    def interrupt(_model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        if data.time > 0.095:
+            raise KeyboardInterrupt
+
+    with pytest.warns(mjtb.SimulationWarning, match="interrupted"):
+        rec = mjtb.Simulation(ARM, controller=interrupt).run(1, render=True, fps=100, resolution=(8, 6))
+    np.testing.assert_allclose(rec.frame_times, np.arange(10) / 100, atol=1e-9)
+    np.testing.assert_array_equal(rec.frames[:, 0, 0, 0], np.arange(10))
+
+
+@pytest.mark.parametrize("integrator", INTEGRATORS, ids=lambda i: i.name)
+@pytest.mark.parametrize("rate", [3, 100])
+def test_unobserved_steps_do_not_change_the_run(integrator: mujoco.mjtIntegrator, rate: float) -> None:
+    sim = mjtb.Simulation(TOWER)
+    sim.model.opt.integrator = integrator
+    batched = sim.run(1, capture_rate=rate)
+    stepwise = sim.run(1, capture_rate=rate, record_when=lambda _d: True)
+    np.testing.assert_array_equal(batched.time, stepwise.time)
+    for field in mjtb.DEFAULT_CAPTURE:
+        np.testing.assert_array_equal(batched.data[field], stepwise.data[field], err_msg=field)
 
 
 def test_recordings_keep_the_model_they_ran() -> None:
@@ -220,7 +264,7 @@ def test_coarse_timestep_runs_with_defaults() -> None:
 
 @pytest.mark.parametrize(("timestep", "fps"), [(0.002, 30), (0.01, 60), (0.05, 30)])
 def test_playback_lasts_as_long_as_the_run(monkeypatch: pytest.MonkeyPatch, timestep: float, fps: float) -> None:
-    monkeypatch.setattr(mujoco, "Renderer", FakeRenderer)
+    fake_rendering(monkeypatch)
     rec = mjtb.Simulation(FALLING, timestep=timestep).run(2, render=True, fps=fps, resolution=(8, 6))
     assert rec.frames is not None
     assert len(rec.frames) / rec.fps == pytest.approx(2, abs=1 / rec.fps)
@@ -359,6 +403,29 @@ def test_settle_render_clip_save_pipeline(tmp_path: Path) -> None:
     clip = rec.clip(0.5, 1.45)
     video = iio.imread(clip.save(tmp_path / "clip.mp4"))
     assert len(video) == len(clip.frames) == 10
+
+
+@pytest.mark.render
+def test_frames_match_the_mujoco_renderer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mujoco_toolbox._rendering.gl_context_type", lambda: mujoco.GLContext)
+    sim = mjtb.Simulation(TOWER)
+    rec = sim.run(0.5, render=True, fps=50, camera="front")
+    sim._reset()
+    m, d = sim.model, sim.data
+    steps_per_frame = round(1 / (rec.fps * sim.timestep))
+    with mujoco.Renderer(m, *rec.frames.shape[1:3]) as renderer:
+        for frame in rec.frames:
+            mujoco.mj_step1(m, d)
+            renderer.update_scene(d, "front")
+            np.testing.assert_allclose(frame.astype(int), renderer.render(), atol=1)
+            mujoco.mj_step2(m, d)
+            mujoco.mj_step(m, d, nstep=steps_per_frame - 1)
+
+
+@pytest.mark.render
+def test_unknown_camera_raises() -> None:
+    with pytest.raises(mjtb.SimulationError, match="nope"):
+        mjtb.Simulation(TOWER).run(0.1, render=True, camera="nope")
 
 
 @pytest.mark.render
