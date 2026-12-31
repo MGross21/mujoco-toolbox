@@ -7,6 +7,10 @@ updates:
     groups:
       python:
         patterns: ["*"]
+        exclude-patterns: ["mujoco"]
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: github-actions
     directory: /
