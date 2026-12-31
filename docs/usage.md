@@ -45,6 +45,18 @@ rec.clip(2, 3).show()  # inline in Jupyter, otherwise in your video player
 rec.frame_at(2.5)  # one frame as an (height, width, 3) array
 ```
 
+Frames render on background threads while the simulation keeps stepping.
+
+On Linux, set `MUJOCO_GL=egl` before starting Python to render on the GPU without a display. On laptops with two GPUs it can also be much faster, because the default GLFW backend may pick the integrated GPU.
+
+```bash
+MUJOCO_GL=egl python run.py
+```
+
+## Performance
+
+Without a `controller` or `record_when`, the steps between captures and frames run inside MuJoCo, without returning to Python. For long runs with a small timestep, a lower `capture_rate` and fewer `capture` fields save time and memory.
+
 ## Controllers
 
 ### Built-In

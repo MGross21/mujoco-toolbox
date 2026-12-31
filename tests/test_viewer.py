@@ -98,6 +98,15 @@ def test_simulated_time_tracks_displayed_frames(monkeypatch: pytest.MonkeyPatch,
     assert sim.data.time == pytest.approx(30 / 60, abs=timestep)
 
 
+def test_late_wakeups_do_not_slow_the_simulation(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> None:
+    patch_viewer(monkeypatch, frames=60)
+    sleep = clock.sleep
+    monkeypatch.setattr(clock, "sleep", lambda seconds: sleep(seconds + 1e-3))
+    sim = mjtb.Simulation(MODEL)
+    sim.launch().wait(timeout=5)
+    assert sim.data.time == pytest.approx(clock.now, rel=0.01)
+
+
 @pytest.mark.usefixtures("clock")
 def test_viewer_honors_rk4(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_viewer(monkeypatch, frames=60)

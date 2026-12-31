@@ -140,7 +140,7 @@ disallow_untyped_calls = true
 disallow_untyped_defs = true
 strict_optional = true
 warn_unused_ignores = true
-untyped_calls_exclude = ["IPython"]
+untyped_calls_exclude = ["IPython", "mujoco"]
 
 [[tool.mypy.overrides]]
 module = ["mujoco.batch", "mujoco.studio.*", "mujoco.viewer", "IPython.*"]

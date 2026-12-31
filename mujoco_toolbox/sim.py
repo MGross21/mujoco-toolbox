@@ -9,7 +9,6 @@ Example:
 
 from __future__ import annotations
 
-import inspect
 import os
 import re
 import warnings
@@ -20,11 +19,13 @@ from typing import TYPE_CHECKING, Any, Self, TypeAlias
 
 import mujoco
 import numpy as np
+from mujoco.batch import DATA_FIELDS
 from tqdm.auto import tqdm
 
+from ._rendering import frame_renderer
 from .errors import SimulationError, SimulationWarning
 from .recording import Recording
-from .viewer import Viewer, finish_step
+from .viewer import Viewer, step_finisher
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping
@@ -44,7 +45,7 @@ DEFAULT_CAPTURE: frozenset[str] = frozenset(
 Source: TypeAlias = "str | os.PathLike[str] | mujoco.MjSpec"
 """A model file path, an MJCF/URDF string (a document or bare elements such as ``<asset>``), or an ``MjSpec``."""
 
-_MUJOCO_DEFAULT_MAX_GEOM: int = inspect.signature(mujoco.Renderer).parameters["max_geom"].default
+_MAX_UNOBSERVED_STEPS = 100
 
 # MuJoCo resets the data when it counts any of these: BADQPOS, BADQVEL, BADQACC.
 _INVALID_STATES = slice(mujoco.mjtWarning.mjWARN_BADQPOS.value, mujoco.mjtWarning.mjWARN_BADQACC.value + 1)
@@ -95,6 +96,35 @@ def _load(source: Source, meshdir: str) -> tuple[mujoco.MjSpec, str | None]:
         spec.meshdir = spec.meshdir or str(Path(meshdir).resolve())
         spec.compiler.balanceinertia = True
     return spec, path
+
+
+class _Captures:
+    """``MjData`` fields copied at chosen moments, at most ``rows`` times."""
+
+    def __init__(self, data: mujoco.MjData, keys: list[str], rows: int) -> None:
+        self._data = data
+        self._live = {k: v for k in keys if k in DATA_FIELDS and isinstance(v := getattr(data, k), np.ndarray)}
+        self._fixed = {k: np.empty((rows, *v.shape), v.dtype) for k, v in self._live.items()}
+        self._varying: dict[str, list[np.ndarray]] = {k: [] for k in keys if k not in self._live}
+        self.times: list[float] = []
+
+    def add(self) -> None:
+        for key, value in self._live.items():
+            self._fixed[key][len(self.times)] = value
+        for key, values in self._varying.items():
+            values.append(np.array(getattr(self._data, key)))
+        self.times.append(self._data.time)
+
+    def arrays(self) -> dict[str, np.ndarray | list[np.ndarray]]:
+        """Each field stacked along time, or a list if its size changed."""
+        n = len(self.times)
+        out: dict[str, np.ndarray | list[np.ndarray]] = {k: v[:n] for k, v in self._fixed.items()}
+        for key, values in self._varying.items():
+            try:
+                out[key] = np.stack(values[:n]) if n else np.array([getattr(self._data, key)])[:0]
+            except ValueError:
+                out[key] = values[:n]
+        return out
 
 
 class Simulation:
@@ -277,7 +307,7 @@ class Simulation:
             capture: ``MjData`` fields to record, or ``"all"``.
             capture_rate: Captures per simulated second, rounded to a whole
                 number of timesteps apart.
-            render: Render frames offscreen.
+            render: Render frames offscreen, on background threads.
             fps: Frames per simulated second, rounded like ``capture_rate``.
             resolution: Frame size ``(width, height)``. Defaults to the
                 model's ``<visual><global offwidth offheight>``.
@@ -303,22 +333,15 @@ class Simulation:
         invalid_states = d.warning.number[_INVALID_STATES].data  # live view
         render_every = max(1, round(1 / (fps * self.timestep)))
         w, h = resolution or self._resolution
-        times: list[float] = []
-        buffers: dict[str, list[np.ndarray]] = {k: [] for k in keys}
+        captures = _Captures(d, keys, steps // capture_every + 1)
         frames = np.empty((steps // render_every + 1 if render else 0, h, w, 3), dtype=np.uint8)
         frame_times: list[float] = []
 
         def recording() -> Recording:
-            data: dict[str, np.ndarray | list[np.ndarray]] = {}
-            for key, buf in buffers.items():
-                try:
-                    data[key] = np.stack(buf[: len(times)]) if times else np.array([getattr(d, key)])[:0]
-                except ValueError:
-                    data[key] = buf[: len(times)]  # size varies per step (e.g. efc_* fields)
             return Recording(
                 model=copy(m),
-                time=np.array(times),
-                data=data,
+                time=np.array(captures.times),
+                data=captures.arrays(),
                 frames=frames[: len(frame_times)] if render else None,
                 frame_times=np.array(frame_times) if render else None,
                 fps=1 / (render_every * self.timestep),
@@ -326,25 +349,34 @@ class Simulation:
 
         vis = m.vis.global_
         vis.offwidth, vis.offheight = max(w, vis.offwidth), max(h, vis.offheight)
-        max_geom = m.ngeom + _MUJOCO_DEFAULT_MAX_GEOM
+        finish_step = step_finisher(m)
+        if control is not None or record_when is not None:
+            observed_every = [1]
+        else:
+            observed_every = [capture_every, render_every] if render else [capture_every]
         step = 0
         try:
-            with mujoco.Renderer(m, h, w, max_geom=max_geom) if render else nullcontext() as renderer:
-                for step in tqdm(range(steps), desc="Simulation", unit=" steps", leave=False, disable=None):
+            with (
+                frame_renderer(m, camera, frames, frame_times) if render else nullcontext() as render_frame,
+                tqdm(total=steps, desc="Simulation", unit=" steps", leave=False, disable=None) as progress,
+            ):
+                while step < steps:
                     mujoco.mj_step1(m, d)
                     _require_stable(invalid_states)
                     if control is not None:
                         control(m, d)
                     if record_when is None or record_when(d):
                         if step % capture_every == 0:
-                            for key, buf in buffers.items():
-                                buf.append(np.array(getattr(d, key)))
-                            times.append(d.time)
-                        if renderer is not None and step % render_every == 0:
-                            renderer.update_scene(d, camera)
-                            renderer.render(out=frames[len(frame_times)])
-                            frame_times.append(d.time)
+                            captures.add()
+                        if render_frame is not None and step % render_every == 0:
+                            render_frame(d)
                     finish_step(m, d)
+                    step += 1
+                    unobserved = min(steps - step, _MAX_UNOBSERVED_STEPS, *(-step % every for every in observed_every))
+                    if unobserved:
+                        mujoco.mj_step(m, d, nstep=unobserved)
+                        step += unobserved
+                    progress.update(1 + unobserved)
                 _require_stable(invalid_states)
         except KeyboardInterrupt:
             msg = f"Simulation interrupted after {step * self.timestep:g}s; returning what it captured."

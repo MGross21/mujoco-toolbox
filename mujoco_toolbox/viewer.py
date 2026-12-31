@@ -12,6 +12,8 @@ import mujoco
 from .errors import SimulationError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from numpy.typing import ArrayLike
 
     from .sim import Simulation
@@ -19,13 +21,10 @@ if TYPE_CHECKING:
 _FRAME_SECONDS = 1 / 60
 
 
-def finish_step(model: mujoco.MjModel, data: mujoco.MjData) -> None:
-    """Complete a step begun by ``mj_step1``."""
+def step_finisher(model: mujoco.MjModel) -> Callable[[mujoco.MjModel, mujoco.MjData], None]:
+    """The function that completes a step begun by ``mj_step1``."""
     # mj_step2 does not support RK4.
-    if model.opt.integrator == mujoco.mjtIntegrator.mjINT_RK4:
-        mujoco.mj_step(model, data)
-    else:
-        mujoco.mj_step2(model, data)
+    return mujoco.mj_step if model.opt.integrator == mujoco.mjtIntegrator.mjINT_RK4 else mujoco.mj_step2
 
 
 class Viewer:
@@ -52,6 +51,18 @@ class Viewer:
         self._future: Future[None] = executor.submit(self._run, show_menu=show_menu)
         executor.shutdown(wait=False)
 
+    def _advance(self, steps: int) -> None:
+        m, d, control = self.sim.model, self.sim.data, self.sim.controller
+        if control is None:
+            if steps:
+                mujoco.mj_step(m, d, nstep=steps)
+            return
+        finish_step = step_finisher(m)
+        for _ in range(steps):
+            mujoco.mj_step1(m, d)
+            control(m, d)
+            finish_step(m, d)
+
     def _run(self, *, show_menu: bool) -> None:
         import glfw  # noqa: PLC0415
         import mujoco.viewer  # noqa: PLC0415
@@ -67,18 +78,17 @@ class Viewer:
                 m, d, show_left_ui=show_menu, show_right_ui=show_menu, key_callback=key_callback
             ) as window:
                 owed_steps = 0.0
+                deadline = time.perf_counter()
                 while window.is_running() and not self._closing.is_set():
-                    tick = time.perf_counter()
                     owed_steps += _FRAME_SECONDS / m.opt.timestep
+                    whole_steps = int(owed_steps)
+                    owed_steps -= whole_steps
                     with self.lock, window.lock():
-                        while owed_steps >= 1:
-                            mujoco.mj_step1(m, d)
-                            if self.sim.controller is not None:
-                                self.sim.controller(m, d)
-                            finish_step(m, d)
-                            owed_steps -= 1
+                        self._advance(whole_steps)
                     window.sync()
-                    time.sleep(max(0.0, _FRAME_SECONDS - (time.perf_counter() - tick)))
+                    now = time.perf_counter()
+                    deadline = max(deadline + _FRAME_SECONDS, now)
+                    time.sleep(deadline - now)
         except Exception as e:
             msg = "The viewer failed."
             raise SimulationError(msg) from e
