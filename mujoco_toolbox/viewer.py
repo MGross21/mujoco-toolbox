@@ -51,23 +51,12 @@ class Viewer:
         self._future: Future[None] = executor.submit(self._run, show_menu=show_menu)
         executor.shutdown(wait=False)
 
-    def _advance(self, steps: int) -> None:
-        m, d, control = self.sim.model, self.sim.data, self.sim.controller
-        if control is None:
-            if steps:
-                mujoco.mj_step(m, d, nstep=steps)
-            return
-        finish_step = step_finisher(m)
-        for _ in range(steps):
-            mujoco.mj_step1(m, d)
-            control(m, d)
-            finish_step(m, d)
-
     def _run(self, *, show_menu: bool) -> None:
         import glfw  # noqa: PLC0415
         import mujoco.viewer  # noqa: PLC0415
 
-        m, d = self.sim.model, self.sim.data
+        m, d, sim = self.sim.model, self.sim.data, self.sim
+        finish_step = step_finisher(m)
 
         def key_callback(key: int) -> None:
             if key in (glfw.KEY_ESCAPE, glfw.KEY_Q):
@@ -84,7 +73,13 @@ class Viewer:
                     whole_steps = int(owed_steps)
                     owed_steps -= whole_steps
                     with self.lock, window.lock():
-                        self._advance(whole_steps)
+                        if sim.controller is None:
+                            mujoco.mj_step(m, d, nstep=whole_steps)
+                        else:
+                            for _ in range(whole_steps):
+                                mujoco.mj_step1(m, d)
+                                sim.controller(m, d)
+                                finish_step(m, d)
                     window.sync()
                     now = time.perf_counter()
                     deadline = max(deadline + _FRAME_SECONDS, now)
