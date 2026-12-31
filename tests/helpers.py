@@ -39,7 +39,7 @@ def fake_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
     def read_pixels(rgb: np.ndarray, *_: object) -> None:
         rgb[...] = next(indices) % 256
 
-    monkeypatch.setattr(mujoco, "GLContext", FakeGL)
+    monkeypatch.setattr("mujoco_toolbox._rendering.gl_context_type", lambda: FakeGL)
     monkeypatch.setattr(mujoco, "MjrContext", FakeGL)
     monkeypatch.setattr(mujoco, "mjr_setBuffer", lambda *_: None)
     monkeypatch.setattr(mujoco, "mjr_render", lambda *_: None)

@@ -142,7 +142,7 @@ def test_renderer_failure_raises_simulation_error(monkeypatch: pytest.MonkeyPatc
         msg = "no display"
         raise RuntimeError(msg)
 
-    monkeypatch.setattr(mujoco, "GLContext", no_display)
+    monkeypatch.setattr("mujoco_toolbox._rendering.gl_context_type", lambda: no_display)
     with pytest.raises(mjtb.SimulationError, match="no display"):
         mjtb.Simulation(ARM).run(0.1, render=True)
 
@@ -406,7 +406,8 @@ def test_settle_render_clip_save_pipeline(tmp_path: Path) -> None:
 
 
 @pytest.mark.render
-def test_frames_match_the_mujoco_renderer() -> None:
+def test_frames_match_the_mujoco_renderer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mujoco_toolbox._rendering.gl_context_type", lambda: mujoco.GLContext)
     sim = mjtb.Simulation(TOWER)
     rec = sim.run(0.5, render=True, fps=50, camera="front")
     sim._reset()

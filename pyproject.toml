@@ -144,5 +144,5 @@ warn_unused_ignores = true
 untyped_calls_exclude = ["IPython", "mujoco"]
 
 [[tool.mypy.overrides]]
-module = ["mujoco.batch", "mujoco.studio.*", "mujoco.viewer", "IPython.*"]
+module = ["mujoco.batch", "mujoco.egl", "mujoco.studio.*", "mujoco.viewer", "IPython.*", "OpenGL.*"]
 ignore_missing_imports = true

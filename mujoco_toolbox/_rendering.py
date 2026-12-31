@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import inspect
+import os
+import sys
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import contextmanager, suppress
+from functools import cache
 from itertools import cycle
 from typing import TYPE_CHECKING
 
@@ -17,28 +20,24 @@ if TYPE_CHECKING:
 
 MUJOCO_DEFAULT_MAX_GEOM: int = inspect.signature(mujoco.Renderer).parameters["max_geom"].default
 
-_FRAMES_IN_FLIGHT = 3
+_FRAMES_IN_FLIGHT = 2
 
 
-@dataclass(slots=True)
-class _Slot:
-    scene: mujoco.MjvScene
-    pixels: np.ndarray
-    stored: Future[None] | None = None
+@cache
+def gl_context_type() -> type[mujoco.GLContext]:
+    """EGL on Linux if it has a GPU or there is no display, otherwise MuJoCo's default; ``MUJOCO_GL`` overrides it."""
+    if sys.platform == "linux" and not os.environ.get("MUJOCO_GL"):
+        with suppress(Exception):
+            from mujoco.egl import GLContext  # noqa: PLC0415
+            from OpenGL.GL import GL_RENDERER, glGetString  # noqa: PLC0415
 
-    def wait(self) -> None:
-        if self.stored is not None:
-            self.stored.result()
-
-
-def _camera(model: mujoco.MjModel, camera: str | int) -> mujoco.MjvCamera:
-    view = mujoco.MjvCamera()
-    if camera == -1:
-        mujoco.mjv_defaultFreeCamera(model, view)
-    else:
-        view.type = mujoco.mjtCamera.mjCAMERA_FIXED
-        view.fixedcamid = model.camera(camera).id
-    return view
+            probe = GLContext(1, 1)
+            with probe.as_current():
+                on_gpu = b"llvmpipe" not in glGetString(GL_RENDERER)
+            probe.free()
+            if on_gpu or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                return GLContext
+    return mujoco.GLContext
 
 
 @contextmanager
@@ -53,16 +52,12 @@ def frame_renderer(
     """
     height, width = frames.shape[1:3]
     rect = mujoco.MjrRect(0, 0, width, height)
-    view, option = _camera(model, camera), mujoco.MjvOption()
-    ring = [
-        _Slot(
-            mujoco.MjvScene(model, maxgeom=model.ngeom + MUJOCO_DEFAULT_MAX_GEOM),
-            np.empty((height, width, 3), np.uint8),
-        )
-        for _ in range(_FRAMES_IN_FLIGHT)
-    ]
-    slots = cycle(ring)
-    gl = mujoco.GLContext(width, height)
+    max_geom = model.ngeom + MUJOCO_DEFAULT_MAX_GEOM
+    option, view = mujoco.MjvOption(), mujoco.MjvCamera()
+    mujoco.mjv_defaultFreeCamera(model, view)
+    if camera != -1:
+        view.type, view.fixedcamid = mujoco.mjtCamera.mjCAMERA_FIXED, model.camera(camera).id
+    in_flight: deque[Future[None]] = deque(maxlen=_FRAMES_IN_FLIGHT)
 
     def create_context() -> mujoco.MjrContext:
         with gl.as_current():
@@ -74,32 +69,38 @@ def frame_renderer(
         with gl.as_current():
             context.free()
 
-    def draw(slot: _Slot) -> None:
+    def draw(scene: mujoco.MjvScene, pixels: np.ndarray) -> None:
         with gl.as_current():
-            mujoco.mjr_render(rect, slot.scene, context)
-            mujoco.mjr_readPixels(slot.pixels, None, rect, context)
+            mujoco.mjr_render(rect, scene, context)
+            mujoco.mjr_readPixels(pixels, None, rect, context)
 
-    def store(drawn: Future[None], slot: _Slot, time: float) -> None:
+    def store(drawn: Future[None], pixels: np.ndarray, time: float) -> None:
         drawn.result()
-        frames[len(times)] = slot.pixels[::-1]  # OpenGL rows run bottom to top
+        frames[len(times)] = pixels[::-1]  # OpenGL rows run bottom to top
         times.append(time)
 
     def render(data: mujoco.MjData) -> None:
-        slot = next(slots)
-        slot.wait()
-        mujoco.mjv_updateScene(model, data, option, None, view, mujoco.mjtCatBit.mjCAT_ALL.value, slot.scene)
-        slot.stored = storer.submit(store, drawer.submit(draw, slot), slot, data.time)
+        if len(in_flight) == _FRAMES_IN_FLIGHT:
+            in_flight[0].result()
+        scene, pixels = next(buffers)
+        mujoco.mjv_updateScene(model, data, option, None, view, mujoco.mjtCatBit.mjCAT_ALL.value, scene)
+        in_flight.append(storer.submit(store, drawer.submit(draw, scene, pixels), pixels, data.time))
 
+    gl = gl_context_type()(width, height)
     try:
-        with (
-            ThreadPoolExecutor(1, "mujoco-toolbox-store") as storer,
-            ThreadPoolExecutor(1, "mujoco-toolbox-draw") as drawer,
-        ):
-            context = drawer.submit(create_context).result()
+        with ThreadPoolExecutor(1) as storer, ThreadPoolExecutor(1) as drawer:
+            created = drawer.submit(create_context)
+            buffers = cycle(
+                [
+                    (mujoco.MjvScene(model, max_geom), np.empty((height, width, 3), np.uint8))
+                    for _ in range(_FRAMES_IN_FLIGHT)
+                ]
+            )
+            context = created.result()
             try:
                 yield render
-                for slot in ring:
-                    slot.wait()
+                for frame in in_flight:
+                    frame.result()
             finally:
                 drawer.submit(free_context).result()
     finally:

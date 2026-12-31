@@ -47,11 +47,7 @@ rec.frame_at(2.5)  # one frame as an (height, width, 3) array
 
 Frames render on background threads while the simulation keeps stepping.
 
-On Linux, set `MUJOCO_GL=egl` before starting Python to render on the GPU without a display. On laptops with two GPUs it can also be much faster, because the default GLFW backend may pick the integrated GPU.
-
-```bash
-MUJOCO_GL=egl python run.py
-```
+On Linux, `run()` renders through EGL when that reaches a GPU or there is no display. On laptops with two GPUs, EGL can use the discrete one. Elsewhere it uses MuJoCo's default backend. Set `MUJOCO_GL` to `glfw`, `egl` or `osmesa` before starting Python to choose the backend yourself.
 
 ## Performance
 
