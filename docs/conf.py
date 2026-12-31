@@ -44,7 +44,6 @@ intersphinx_mapping = {
 }
 
 myst_heading_anchors = 3
-suppress_warnings = ["myst.header"]  # README sections skip heading levels
 copybutton_prompt_text = r">>> |\.\.\. |\$ "
 copybutton_prompt_is_regexp = True
 
